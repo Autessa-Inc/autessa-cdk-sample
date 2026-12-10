@@ -2,7 +2,7 @@
 
 A complete, enterprise-style help desk built with the Autessa CDK, for Quillfeather, a fictional B2B software company. Customers open tickets in a portal; agents, team leads and admins work them in a staff desk with SLAs, routing, an audit trail, approvals and reports; a Triage agent suggests a priority and a reply. Run it on your laptop with no account, then deploy it to your own Autessa tenant.
 
-> Private preview. Not yet released.
+> Early release (0.x) of the Autessa CDK. Click "Use this template" to start your own copy.
 
 **Docs:** https://docs.autessa.com | **Get an API key:** https://builder.autessa.com/get-api-key | See your credits and limits in [Usage & limits](https://builder.autessa.com/company/usage).
 
