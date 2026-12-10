@@ -1,0 +1,60 @@
+// Teams and the people on the desk. Admins add people and set their role; a role change needs no deploy.
+import { ADMIN, STAFF, inDomain, opt, req } from './_shared';
+
+export const tools = inDomain('team', [
+  {
+    name: 'get_staff_profile',
+    description: 'Who the signed-in staff member is on the desk: name, role and team.',
+    roles: STAFF,
+    returns: 'email, name, role and team.',
+    reads: ['Teams'],
+  },
+  {
+    name: 'list_teams',
+    description: 'The teams and who is on each.',
+    roles: STAFF,
+    returns: 'teams with members, and people not on a team.',
+    reads: ['Teams'],
+  },
+  {
+    name: 'create_team',
+    description: 'Add a team.',
+    roles: ADMIN,
+    args: { name: req('string', 'The team\'s name'), description: opt('string', 'What the team handles') },
+    returns: 'the new team.',
+    reads: ['Teams'],
+    inserts: ['Teams', 'AuditEvents'],
+    libs: ['audit'],
+  },
+  {
+    name: 'update_team',
+    description: 'Rename a team, change what it handles, or turn it off.',
+    roles: ADMIN,
+    args: { teamId: req('integer', 'The team'), name: opt('string', 'The team\'s name'), description: opt('string', 'What the team handles'), active: opt('boolean', 'false turns the team off') },
+    returns: 'the updated team.',
+    updates: ['Teams'],
+    inserts: ['AuditEvents'],
+    libs: ['audit'],
+  },
+  {
+    name: 'add_staff_member',
+    description: 'Add someone to the desk with a role and a team. They sign in with their Autessa account.',
+    roles: ADMIN,
+    args: { email: req('string', 'Their Autessa sign-in email'), name: req('string', 'Their name'), role: req('string', 'AGENT, LEAD or ADMIN'), teamId: opt('integer', 'Their team') },
+    returns: 'the new staff member.',
+    reads: ['Teams'],
+    inserts: ['StaffMembers', 'AuditEvents'],
+    libs: ['audit'],
+  },
+  {
+    name: 'update_staff_member',
+    description: 'Change someone\'s role or team, or take them off the desk. The last admin can\'t be removed.',
+    roles: ADMIN,
+    args: { staffId: req('integer', 'The staff member'), name: opt('string', 'Their name'), role: opt('string', 'AGENT, LEAD or ADMIN'), teamId: opt('integer', 'Their team'), active: opt('boolean', 'false takes them off the desk') },
+    returns: 'the updated staff member.',
+    reads: ['Teams'],
+    updates: ['StaffMembers'],
+    inserts: ['AuditEvents'],
+    libs: ['audit'],
+  },
+]);

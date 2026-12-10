@@ -1,0 +1,311 @@
+# The support mailbox, offline. Autessa's connector calls (autessa.gmail.*, autessa.outlook.*) and the Gmail/Outlook
+# tools are stubbed, so these prove how the desk handles their answers, not that Google or Microsoft deliver mail.
+# owner@example.test is the user schedules and triggers run as; Ana (Harbor Street Bakery, harborstreetbakery.example)
+# has ticket 1003 waiting on her; Ben is at Pinecrest Dental (pinecrestdental.example).
+name: Support mailbox
+clock: 2026-03-02T09:00:00Z
+seed:
+  Teams:
+    - { id: 13, name: General support, active: true }
+  StaffMembers:
+    - { id: 21, email: maya@quillfeather.example, name: Maya Chen, staff_role: LEAD, team_id: 13, active: true }
+    - { id: 23, email: priya@quillfeather.example, name: Priya Shah, staff_role: AGENT, team_id: 13, active: true }
+    - { id: 26, email: alex@quillfeather.example, name: Alex Kim, staff_role: ADMIN, team_id: 13, active: true }
+    - { id: 27, email: owner@example.test, name: Automation, staff_role: AUTOMATION, active: true }
+  Accounts:
+    - { id: 41, name: Pinecrest Dental Group, tier: ENTERPRISE, domain: pinecrestdental.example }
+    - { id: 42, name: Harbor Street Bakery, tier: STANDARD, domain: harborstreetbakery.example }
+  Customers:
+    - { id: 61, email: ana@harborstreetbakery.example, display_name: Ana Ortiz, account_id: 42 }
+    - { id: 62, email: ben@pinecrestdental.example, display_name: Ben Okafor, account_id: 41 }
+  RoutingRules:
+    - { id: 203, position: 1000, match_field: ANY, team_id: 13, active: true }
+  Tickets:
+    - { id: 1003, customer_id: 61, account_id: 42, subject: Notes not syncing, category: SYNC, status: WAITING, priority: HIGH, channel: EMAIL, team_id: 13, assignee_email: priya@quillfeather.example, email_thread_id: thread-ana-1, email_reply_to_id: gm-ana-1, opened_at: "2026-03-02T07:00:00Z", first_responded_at: "2026-03-02T07:30:00Z" }
+    - { id: 1004, customer_id: 62, account_id: 41, subject: Add five more seats, category: BILLING, status: OPEN, priority: NORMAL, channel: PORTAL, team_id: 13, assignee_email: priya@quillfeather.example, opened_at: "2026-03-02T08:00:00Z" }
+  Messages:
+    - { id: 2001, ticket_id: 1003, customer_id: 61, visibility: PUBLIC, author_kind: CUSTOMER, author_name: Ana Ortiz, body: My tablet is stuck., email_message_id: gm-ana-1, sent_at: "2026-03-02T07:00:00Z" }
+  Settings:
+    - { id: 1, setting_key: mailbox_provider, setting_value: GMAIL, public: false }
+    - { id: 2, setting_key: mailbox_connector_id, setting_value: conn-gmail-1, public: false }
+    - { id: 3, setting_key: mailbox_address, setting_value: support@quillfeather.example, public: true }
+  # Every email the stubbed mailbox is asked to mark read is accepted.
+stubs:
+  tools:
+    GmailMarkAsRead: { success: true }
+    GmailMoveToLabel: { success: true }
+
+cases:
+  # ---- Linking a mailbox (admins only) ----------------------------------------------------------------------------------
+  - name: an admin sees the Gmail accounts connected in Autessa
+    seed: { Settings: [] }
+    stubs:
+      sdk:
+        connectors.gmail.all: { connectors: [{ connectorId: conn-gmail-1, connectorName: Support inbox, gmailAccountEmail: Support@Quillfeather.example, isActive: true }, { connectorId: conn-gmail-2, connectorName: Old inbox, gmailAccountEmail: old@quillfeather.example, isActive: false }] }
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: list_mailbox_accounts
+    inputs: { provider: gmail }
+    expect:
+      response: { ok: true, data: { provider: GMAIL, accounts: [{ connectorId: conn-gmail-1, name: Support inbox, address: support@quillfeather.example, active: true }, { connectorId: conn-gmail-2, active: false }] } }
+
+  - name: an admin links a connected account; the step is done and it is audited
+    seed: { Settings: [] }
+    stubs:
+      sdk:
+        connectors.gmail.get: { connector: { connectorId: conn-gmail-1, gmailAccountEmail: support@quillfeather.example, isActive: true } }
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: link_support_mailbox
+    inputs: { provider: GMAIL, connectorId: conn-gmail-1 }
+    expect:
+      response: { ok: true, data: { provider: GMAIL, address: support@quillfeather.example } }
+      calls: { sdk: { contains: [{ path: connectors.gmail.get, body: { connectorId: conn-gmail-1 } }] } }
+      rows:
+        Settings: { contains: [{ setting_key: mailbox_provider, setting_value: GMAIL }, { setting_key: mailbox_connector_id, setting_value: conn-gmail-1, public: false }, { setting_key: mailbox_address, setting_value: support@quillfeather.example, public: true }, { setting_key: setup_email, setting_value: DONE }] }
+        AuditEvents: { contains: [{ entity: MAILBOX, action: mailbox_linked, actor_email: alex@quillfeather.example, summary: Alex Kim linked support@quillfeather.example (Gmail) as the support mailbox. }] }
+
+  - name: an account whose connection stopped working can't be linked
+    seed: { Settings: [] }
+    stubs:
+      sdk:
+        connectors.outlook.get: { connector: { connectorId: conn-ol-1, outlookAccountEmail: help@quillfeather.example, isActive: false } }
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: link_support_mailbox
+    inputs: { provider: OUTLOOK, connectorId: conn-ol-1 }
+    expect:
+      response: { ok: false, code: MAILBOX_INACTIVE, message: { $contains: Reconnect it in Autessa } }
+      changes: { Settings: { inserted: 0 } }
+
+  - name: agents and team leads can't see, link, test or unlink the mailbox
+    steps:
+      - as: { role: Staff, user: { email: priya@quillfeather.example } }
+        run: list_mailbox_accounts
+        inputs: { provider: GMAIL }
+        expect: { response: { ok: false, code: NOT_ALLOWED } }
+      - as: { role: Staff, user: { email: maya@quillfeather.example } }
+        run: link_support_mailbox
+        inputs: { provider: GMAIL, connectorId: conn-evil }
+        expect: { response: { ok: false, code: NOT_ALLOWED }, changes: { Settings: { updated: 0, inserted: 0 } } }
+      - as: { role: Staff, user: { email: priya@quillfeather.example } }
+        run: send_mailbox_test_email
+        expect: { response: { ok: false, code: NOT_ALLOWED }, calls: { tool: { where: { tool: { $matches: "^(Gmail|Outlook)" } }, count: 0 } } }
+      - as: { role: Staff, user: { email: maya@quillfeather.example } }
+        run: unlink_support_mailbox
+        expect: { response: { ok: false, code: NOT_ALLOWED }, changes: { Settings: { updated: 0 } } }
+      - as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+        run: link_support_mailbox
+        inputs: { provider: GMAIL, connectorId: conn-evil }
+        expect: { response: { ok: false, code: NOT_ALLOWED } }
+
+  - name: a test email goes from the mailbox to the admin
+    stubs:
+      tools: { GmailSendEmail: { success: true, messageId: sent-1 } }
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: send_mailbox_test_email
+    expect:
+      response: { ok: true, data: { to: alex@quillfeather.example, from: support@quillfeather.example } }
+      calls: { tool: { contains: [{ tool: GmailSendEmail, inputs: { connectorId: conn-gmail-1, to: alex@quillfeather.example } }] }, email: { count: 0 } }
+      rows: { Settings: { contains: [{ setting_key: mailbox_test_sent_at, setting_value: "2026-03-02T09:00:00Z" }] } }
+
+  - name: a test email that can't be sent says what to check
+    stubs:
+      tools: { GmailSendEmail: { success: false, errorCode: TOKEN_EXPIRED, errorMessage: invalid_grant } }
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: send_mailbox_test_email
+    expect:
+      response: { ok: false, code: EMAIL_FAILED, message: "support@quillfeather.example couldn't send the test email. Check the account's connection in Autessa, then try again." }
+
+  - name: emails can be filed in a label the mailbox has, and only those
+    stubs:
+      sdk:
+        connectors.gmail.viewAvailableLabels: { labels: [{ labelId: INBOX, labelName: INBOX, labelType: system }, { labelId: Label_9, labelName: Help desk, labelType: user }] }
+    steps:
+      - as: { role: Staff, user: { email: alex@quillfeather.example } }
+        run: list_mailbox_folders
+        expect: { response: { ok: true, data: { kind: label, folders: [{ id: Label_9, name: Help desk }] } } }
+      - as: { role: Staff, user: { email: alex@quillfeather.example } }
+        run: set_mailbox_folder
+        inputs: { folderId: Label_404 }
+        expect: { response: { ok: false, code: NOT_FOUND } }
+      - as: { role: Staff, user: { email: alex@quillfeather.example } }
+        run: set_mailbox_folder
+        inputs: { folderId: Label_9 }
+        expect:
+          response: { ok: true, data: { folderName: Help desk } }
+          rows: { AuditEvents: { contains: [{ action: mailbox_folder_set, summary: Alex Kim chose to file handled emails in "Help desk". }] } }
+
+  # ---- Inbound: emails become tickets -------------------------------------------------------------------------------------
+  - name: a new email opens a ticket for its sender, with card numbers removed, routed and audited
+    stubs:
+      tools:
+        GmailListUnread: { success: true, messages: [{ id: gm-new-1, threadId: thread-new-1, headers: { From: "Farah Haddad <Farah@PinecrestDental.example>", Subject: Charged twice this month }, body: "Hi, my card 4111 1111 1111 1111 was charged twice. Please refund one." }] }
+    as: { role: Staff, user: { email: owner@example.test } }
+    run: check_support_mailbox
+    expect:
+      response: { ok: true, data: { read: 1, added: [], skipped: 0 } }
+      rows:
+        Customers: { contains: [{ email: farah@pinecrestdental.example, display_name: Farah Haddad, account_id: 41 }] }
+        Tickets: { contains: [{ subject: Charged twice this month, channel: EMAIL, status: OPEN, priority: NORMAL, account_id: 41, email_thread_id: thread-new-1, email_reply_to_id: gm-new-1, team_id: 13, first_response_due: { $any: true } }] }
+        Messages: { contains: [{ author_kind: CUSTOMER, visibility: PUBLIC, body: "Hi, my card [card number removed] was charged twice. Please refund one.", redacted_count: 1, email_message_id: gm-new-1 }], none: [{ body: { $contains: "4111" } }] }
+        AuditEvents: { contains: [{ action: ticket_created, summary: "Farah Haddad emailed support, which opened the ticket." }, { action: ticket_routed }, { action: customer_added_from_email }, { action: email_redacted }] }
+      calls: { tool: { contains: [{ tool: GmailListUnread, inputs: { connectorId: conn-gmail-1 } }, { tool: GmailMarkAsRead, inputs: { connectorId: conn-gmail-1, messageId: gm-new-1 } }] } }
+
+  - name: a reply with the ticket's reference joins that ticket and opens it again
+    stubs:
+      tools:
+        GmailListUnread: { success: true, messages: [{ id: gm-ana-2, threadId: thread-other, headers: { From: ana@harborstreetbakery.example, Subject: "Re: Notes not syncing [QF-1003]" }, body: "Still stuck after Sync now.\n\nOn Mon, Mar 2, 2026 at 7:30 AM Quillfeather Support wrote:\n> Please choose Sync now." }] }
+    as: { role: Staff, user: { email: owner@example.test } }
+    run: check_support_mailbox
+    expect:
+      response: { ok: true, data: { read: 1, created: [], added: [1003] } }
+      rows:
+        Messages: { contains: [{ ticket_id: 1003, customer_id: 61, author_kind: CUSTOMER, body: Still stuck after Sync now., email_message_id: gm-ana-2 }] }
+        Tickets: { contains: [{ id: 1003, status: OPEN, email_reply_to_id: gm-ana-2 }], count: 2 }
+        AuditEvents: { contains: [{ ticket_id: 1003, action: email_reply_received, summary: Ana Ortiz replied by email. }, { ticket_id: 1003, action: reopened_by_customer }] }
+
+  - name: a reply in the ticket's email thread joins it even without the reference
+    stubs:
+      tools:
+        GmailListUnread: { success: true, messages: [{ id: gm-ana-3, threadId: thread-ana-1, headers: { From: "Ana Ortiz <ana@harborstreetbakery.example>", Subject: "Re: Notes not syncing" }, body: It works now, thanks! }] }
+    as: { role: Staff, user: { email: owner@example.test } }
+    run: check_support_mailbox
+    expect:
+      response: { ok: true, data: { added: [1003], created: [] } }
+
+  - name: someone can't add to another customer's ticket by quoting its reference
+    stubs:
+      tools:
+        GmailListUnread: { success: true, messages: [{ id: gm-ben-1, threadId: thread-ben-1, headers: { From: ben@pinecrestdental.example, Subject: "Re: Notes not syncing [QF-1003]" }, body: Let me in on this one. }] }
+    as: { role: Staff, user: { email: owner@example.test } }
+    run: check_support_mailbox
+    expect:
+      response: { ok: true, data: { added: [], created: [{ $any: true }] } }
+      rows:
+        Messages: { none: [{ ticket_id: 1003, body: Let me in on this one. }] }
+        Tickets: { contains: [{ customer_id: 62, channel: EMAIL, subject: "Re: Notes not syncing [QF-1003]" }] }
+
+  - name: a sender from an unknown company goes under the Unassigned account
+    stubs:
+      tools:
+        GmailListUnread: { success: true, messages: [{ id: gm-x-1, threadId: thread-x-1, headers: { From: "Kai <kai@newco.example>", Subject: Pricing question }, body: Do you have a nonprofit plan? }] }
+    as: { role: Staff, user: { email: owner@example.test } }
+    run: check_support_mailbox
+    expect:
+      rows:
+        Accounts: { contains: [{ name: Unassigned account, tier: STANDARD }] }
+        Customers: { contains: [{ email: kai@newco.example, display_name: Kai }] }
+
+  - name: an email already added, or sent by the desk itself, is only marked read
+    stubs:
+      tools:
+        GmailListUnread: { success: true, messages: [{ id: gm-ana-1, threadId: thread-ana-1, headers: { From: ana@harborstreetbakery.example, Subject: Notes not syncing }, body: My tablet is stuck. }, { id: gm-self-1, headers: { From: support@quillfeather.example, Subject: Out of office }, body: Away }, { id: gm-staff-1, headers: { From: priya@quillfeather.example, Subject: FYI }, body: Forwarding this }] }
+    as: { role: Staff, user: { email: owner@example.test } }
+    run: check_support_mailbox
+    expect:
+      response: { ok: true, data: { read: 3, created: [], added: [], skipped: 3 } }
+      changes: { Tickets: { inserted: 0 }, Messages: { inserted: 0 } }
+      calls: { tool: { where: { tool: GmailMarkAsRead }, count: 3 } }
+
+  - name: handled emails are filed in the chosen label
+    seed:
+      Settings:
+        - { id: 1, setting_key: mailbox_provider, setting_value: GMAIL, public: false }
+        - { id: 2, setting_key: mailbox_connector_id, setting_value: conn-gmail-1, public: false }
+        - { id: 3, setting_key: mailbox_address, setting_value: support@quillfeather.example, public: true }
+        - { id: 4, setting_key: mailbox_folder_id, setting_value: Label_9, public: false }
+    stubs:
+      tools:
+        GmailListUnread: { success: true, messages: [{ id: gm-x-2, threadId: thread-x-2, headers: { From: ben@pinecrestdental.example, Subject: Invoice copy }, body: Can I get last month's invoice? }] }
+    as: { role: Staff, user: { email: owner@example.test } }
+    run: check_support_mailbox
+    expect:
+      calls: { tool: { contains: [{ tool: GmailMoveToLabel, inputs: { messageId: gm-x-2, addLabelIds: [Label_9], removeLabelIds: [INBOX] } }] } }
+
+  - name: Outlook emails are read in full, and their HTML becomes plain text
+    seed:
+      Settings:
+        - { id: 1, setting_key: mailbox_provider, setting_value: OUTLOOK, public: false }
+        - { id: 2, setting_key: mailbox_connector_id, setting_value: conn-ol-1, public: false }
+        - { id: 3, setting_key: mailbox_address, setting_value: help@quillfeather.example, public: true }
+    stubs:
+      tools:
+        OutlookListUnread: { success: true, messages: [{ id: ol-1, subject: Export to PDF, from: ben@pinecrestdental.example, bodyPreview: "Export fails" }] }
+        OutlookGetMessage: { success: true, email: { id: ol-1, conversationId: conv-9, subject: Export to PDF, from: "Ben Okafor <ben@pinecrestdental.example>", bodyContent: "<p>Export fails on <b>every</b> notebook.</p>" } }
+        OutlookMarkAsRead: { success: true }
+    as: { role: Staff, user: { email: owner@example.test } }
+    run: check_support_mailbox
+    expect:
+      rows:
+        Tickets: { contains: [{ subject: Export to PDF, customer_id: 62, channel: EMAIL, email_thread_id: conv-9 }] }
+        Messages: { contains: [{ customer_id: 62, body: Export fails on every notebook., email_message_id: ol-1 }] }
+      calls: { tool: { contains: [{ tool: OutlookMarkAsRead, inputs: { connectorId: conn-ol-1, messageId: ol-1 } }] } }
+
+  - name: a mailbox that can't be read changes no tickets and says why in plain words
+    stubs:
+      tools:
+        GmailListUnread: { success: false, errorCode: TOKEN_EXPIRED, errorMessage: invalid_grant }
+    as: { role: Staff, user: { email: owner@example.test } }
+    run: check_support_mailbox
+    expect:
+      response: { ok: true, data: { read: 0, problem: { $contains: reconnect it there } } }
+      changes: { Tickets: { inserted: 0 } }
+      rows: { Settings: { contains: [{ setting_key: mailbox_last_error, setting_value: { $contains: "couldn't read support@quillfeather.example" } }] } }
+
+  - name: agents can't run the mailbox check; with no mailbox linked it does nothing
+    steps:
+      - as: { role: Staff, user: { email: priya@quillfeather.example } }
+        run: check_support_mailbox
+        expect: { response: { ok: false, code: NOT_ALLOWED }, calls: { tool: { where: { tool: { $matches: "^(Gmail|Outlook)" } }, count: 0 } } }
+      - as: { role: Staff, user: { email: alex@quillfeather.example } }
+        run: unlink_support_mailbox
+        expect: { response: { ok: true, data: { unlinked: support@quillfeather.example } } }
+      - as: { role: Staff, user: { email: owner@example.test } }
+        run: check_support_mailbox
+        expect: { response: { ok: true, data: { linked: false } }, calls: { tool: { where: { tool: { $matches: "^(Gmail|Outlook)" } }, count: 0 } } }
+
+  # ---- Outbound: staff replies -----------------------------------------------------------------------------------------
+  - name: a reply on an email ticket goes from the mailbox, in the customer's thread
+    stubs:
+      tools:
+        GmailCreateDraftReply: { success: true, draftId: draft-1, threadId: thread-ana-1 }
+        GmailSendDraft: { success: true, messageId: sent-2 }
+    as: { role: Staff, user: { email: priya@quillfeather.example } }
+    run: reply_to_customer
+    inputs: { ticketId: 1003, message: Try signing out and in again. }
+    expect:
+      response: { ok: true, data: { from: support@quillfeather.example, inThread: true, status: WAITING } }
+      calls:
+        tool: { contains: [{ tool: GmailCreateDraftReply, inputs: { connectorId: conn-gmail-1, originalMessageId: gm-ana-1, replyBody: { $contains: "Reference: QF-1003" } } }, { tool: GmailSendDraft, inputs: { draftId: draft-1 } }] }
+        email: { count: 0 }
+      rows: { AuditEvents: { contains: [{ ticket_id: 1003, action: replied, summary: Priya Shah replied to the customer from support@quillfeather.example; the ticket is waiting on the customer. }] } }
+
+  - name: a reply on a portal ticket goes from the mailbox with the reference in the subject
+    stubs:
+      tools: { GmailSendEmail: { success: true, messageId: sent-3 } }
+    as: { role: Staff, user: { email: priya@quillfeather.example } }
+    run: reply_to_customer
+    inputs: { ticketId: 1004, message: Seats are under Admin > Billing. }
+    expect:
+      response: { ok: true, data: { from: support@quillfeather.example, inThread: false } }
+      calls:
+        tool: { contains: [{ tool: GmailSendEmail, inputs: { to: ben@pinecrestdental.example, subject: "Re: Add five more seats [QF-1004]" } }] }
+        email: { count: 0 }
+
+  - name: when the mailbox can't send, nothing changes
+    stubs:
+      tools:
+        GmailCreateDraftReply: { success: false, errorCode: TOKEN_EXPIRED, errorMessage: invalid_grant }
+    as: { role: Staff, user: { email: priya@quillfeather.example } }
+    run: reply_to_customer
+    inputs: { ticketId: 1003, message: Hello }
+    expect:
+      response: { ok: false, code: EMAIL_FAILED, message: "The email could not be sent from support@quillfeather.example, so nothing was changed. Check the support mailbox in Settings, then try again." }
+      changes: { Messages: { inserted: 0 }, Tickets: { updated: 0 } }
+
+  - name: internal notes are never emailed, even with a mailbox linked
+    as: { role: Staff, user: { email: priya@quillfeather.example } }
+    run: add_internal_note
+    inputs: { ticketId: 1003, note: Customer is on an old app version. }
+    expect:
+      response: { ok: true }
+      calls: { tool: { where: { tool: { $matches: "^(Gmail|Outlook|SendEmail)" } }, count: 0 }, email: { count: 0 } }
+      rows: { Messages: { contains: [{ ticket_id: 1003, visibility: INTERNAL, body: Customer is on an old app version. }] } }

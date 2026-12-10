@@ -1,0 +1,170 @@
+# Routing, round robin and SLA states, offline. Routing rules and SLA targets are rows, not code, so each case seeds
+# the rules it needs. The trigger on Tickets runs route_new_ticket right after a ticket is added, as owner@example.test.
+name: Routing and SLAs
+clock: 2026-03-02T09:00:00Z
+seed:
+  Teams:
+    - { id: 11, name: Enterprise desk, active: true }
+    - { id: 12, name: Billing, active: true }
+    - { id: 13, name: General support, active: true }
+  StaffMembers:
+    - { id: 21, email: maya@quillfeather.example, name: Maya Chen, staff_role: LEAD, team_id: 11, active: true, last_assigned_at: "2026-03-02T08:00:00Z" }
+    - { id: 22, email: sam@quillfeather.example, name: Sam Rivera, staff_role: AGENT, team_id: 11, active: true, last_assigned_at: "2026-03-01T08:00:00Z" }
+    - { id: 23, email: priya@quillfeather.example, name: Priya Shah, staff_role: AGENT, team_id: 13, active: true }
+    - { id: 25, email: jordan@quillfeather.example, name: Jordan Blake, staff_role: AGENT, team_id: 12, active: false }
+    - { id: 26, email: alex@quillfeather.example, name: Alex Kim, staff_role: ADMIN, team_id: 13, active: true }
+    - { id: 27, email: owner@example.test, name: Automation, staff_role: AUTOMATION, active: true }
+  Accounts:
+    - { id: 41, name: Pinecrest Dental Group, tier: ENTERPRISE }
+    - { id: 42, name: Harbor Street Bakery, tier: STANDARD }
+    - { id: 43, name: Tidewater Cycles, tier: BUSINESS }
+  Customers:
+    - { id: 61, email: ana@harborstreetbakery.example, display_name: Ana Ortiz, account_id: 42 }
+    - { id: 62, email: ben@pinecrestdental.example, display_name: Ben Okafor, account_id: 41 }
+    - { id: 63, email: chloe@tidewatercycles.example, display_name: Chloe Nguyen, account_id: 43 }
+  SlaPolicies:
+    - { id: 151, tier: ENTERPRISE, priority: NORMAL, first_response_minutes: 60, resolution_minutes: 600 }
+    - { id: 152, tier: BUSINESS, priority: NORMAL, first_response_minutes: 120, resolution_minutes: 1200 }
+  RoutingRules:
+    - { id: 201, position: 10, match_field: TIER, match_value: ENTERPRISE, team_id: 11, active: true }
+    - { id: 202, position: 20, match_field: CATEGORY, match_value: BILLING, team_id: 12, active: true }
+    - { id: 203, position: 1000, match_field: ANY, team_id: 13, active: true }
+
+cases:
+  - name: an Enterprise ticket goes to the Enterprise desk, to whoever waited longest, with that tier's SLA
+    as: { role: Customer, appUserEmail: ben@pinecrestdental.example, appUserId: 62 }
+    run: create_ticket
+    inputs: { subject: Seats, description: Add seats., category: BILLING }
+    expect:
+      rows:
+        Tickets: { contains: [{ customer_id: 62, team_id: 11, assignee_email: sam@quillfeather.example, status: OPEN, first_response_due: "2026-03-02T10:00:00Z", resolution_due: "2026-03-02T19:00:00Z", sla_state: ON_TRACK }] }
+        StaffMembers: { contains: [{ id: 22, last_assigned_at: "2026-03-02T09:00:00Z" }] }
+        AuditEvents: { contains: [{ action: ticket_routed, summary: Routed to Enterprise desk and assigned to Sam Rivera. SLA targets from the Enterprise tier at Normal priority. }] }
+
+  - name: round robin gives the next ticket to the other person on the team
+    steps:
+      - as: { role: Customer, appUserEmail: ben@pinecrestdental.example, appUserId: 62 }
+        run: create_ticket
+        inputs: { subject: First, description: One }
+      - as: { role: Customer, appUserEmail: ben@pinecrestdental.example, appUserId: 62 }
+        run: create_ticket
+        inputs: { subject: Second, description: Two }
+        expect:
+          rows:
+            Tickets: { contains: [{ subject: First, assignee_email: sam@quillfeather.example }, { subject: Second, assignee_email: maya@quillfeather.example }] }
+
+  - name: a billing ticket from a non-Enterprise account goes to Billing; nobody active there, so it waits unassigned
+    as: { role: Customer, appUserEmail: chloe@tidewatercycles.example, appUserId: 63 }
+    run: create_ticket
+    inputs: { subject: Charged twice, description: Two charges on the 1st., category: BILLING }
+    expect:
+      rows:
+        Tickets: { contains: [{ customer_id: 63, team_id: 12, assignee_email: { $absent: true }, status: NEW, first_response_due: "2026-03-02T11:00:00Z" }] }
+
+  - name: anything else falls through to the catch-all rule, with the code's fallback SLA when no policy row exists
+    as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+    run: create_ticket
+    inputs: { subject: Sync, description: Stuck., category: SYNC }
+    expect:
+      rows:
+        Tickets: { contains: [{ customer_id: 61, team_id: 13, assignee_email: priya@quillfeather.example, first_response_due: "2026-03-03T09:00:00Z" }] }
+
+  - name: admins never get tickets from round robin
+    as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+    seed:
+      StaffMembers:
+        - { id: 28, email: kim@quillfeather.example, name: Kim Lee, staff_role: AGENT, team_id: 13, active: true, last_assigned_at: "2026-03-02T08:59:00Z" }
+    run: create_ticket
+    inputs: { subject: Sync, description: Stuck. }
+    expect:
+      rows: { Tickets: { none: [{ assignee_email: alex@quillfeather.example }] } }
+
+  - name: routing a ticket twice changes nothing
+    as: { role: Staff, user: { email: owner@example.test } }
+    seed:
+      Tickets:
+        - { id: 1001, customer_id: 61, account_id: 42, subject: Old, category: OTHER, status: OPEN, priority: NORMAL, team_id: 13, opened_at: "2026-03-02T08:00:00Z" }
+    run: route_new_ticket
+    inputs: { ticketId: 1001 }
+    expect:
+      response: { ok: true, data: { alreadyRouted: true } }
+      changes: { Tickets: { updated: 0 }, AuditEvents: { inserted: 0 } }
+
+  - name: agents can't run the automatic steps
+    as: { role: Staff, user: { email: priya@quillfeather.example } }
+    run: refresh_sla_states
+    expect:
+      response: { ok: false, code: NOT_ALLOWED }
+
+  - name: the SLA schedule marks tickets at risk and breached, and audits each new breach
+    as: { role: Staff, user: { email: owner@example.test } }
+    seed:
+      Tickets:
+        # 50 of 60 minutes used: past the 75% warning point
+        - { id: 1001, customer_id: 62, account_id: 41, subject: Nearly due, category: OTHER, status: OPEN, priority: NORMAL, team_id: 11, opened_at: "2026-03-02T08:10:00Z", first_response_due: "2026-03-02T09:10:00Z", resolution_due: "2026-03-02T18:10:00Z", sla_state: ON_TRACK }
+        # first reply was due an hour ago
+        - { id: 1002, customer_id: 62, account_id: 41, subject: Late, category: OTHER, status: NEW, priority: NORMAL, team_id: 11, opened_at: "2026-03-02T07:00:00Z", first_response_due: "2026-03-02T08:00:00Z", resolution_due: "2026-03-02T17:00:00Z", sla_state: ON_TRACK }
+        # answered in time, plenty of time to solve
+        - { id: 1003, customer_id: 62, account_id: 41, subject: Fine, category: OTHER, status: WAITING, priority: NORMAL, team_id: 11, opened_at: "2026-03-02T08:00:00Z", first_response_due: "2026-03-02T09:00:00Z", resolution_due: "2026-03-02T18:00:00Z", first_responded_at: "2026-03-02T08:20:00Z", sla_state: ON_TRACK }
+    run: refresh_sla_states
+    expect:
+      response: { ok: true, data: { checked: 3, changed: 2, breached: 1 } }
+      rows:
+        Tickets: { contains: [{ id: 1001, sla_state: AT_RISK }, { id: 1002, sla_state: BREACHED }, { id: 1003, sla_state: ON_TRACK }] }
+        AuditEvents: { count: 1, contains: [{ ticket_id: 1002, action: sla_breached, summary: The first-response target was missed. }] }
+
+  - name: the warning point is a setting
+    as: { role: Staff, user: { email: owner@example.test } }
+    seed:
+      Settings:
+        - { id: 267, setting_key: sla_at_risk_percent, setting_value: "90", public: false }
+      Tickets:
+        - { id: 1001, customer_id: 62, account_id: 41, subject: Nearly due, category: OTHER, status: OPEN, priority: NORMAL, team_id: 11, opened_at: "2026-03-02T08:10:00Z", first_response_due: "2026-03-02T09:10:00Z", resolution_due: "2026-03-02T18:10:00Z", sla_state: ON_TRACK }
+    run: refresh_sla_states
+    expect:
+      response: { ok: true, data: { changed: 0 } }
+
+  - name: SLA targets are data an admin changes, and the change is audited
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: update_sla_policy
+    inputs: { policyId: 151, firstResponseMinutes: 30, resolutionMinutes: 480 }
+    expect:
+      response: { ok: true, data: { tier: ENTERPRISE, priority: NORMAL, firstResponseMinutes: 30 } }
+      rows:
+        SlaPolicies: { contains: [{ id: 151, first_response_minutes: 30, resolution_minutes: 480 }] }
+        AuditEvents: { contains: [{ entity: SLA_POLICY, entity_id: 151, action: sla_policy_changed, actor_role: admin }] }
+
+  - name: team leads can't change SLA targets
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    run: update_sla_policy
+    inputs: { policyId: 151, firstResponseMinutes: 30, resolutionMinutes: 480 }
+    expect:
+      response: { ok: false, code: NOT_ALLOWED }
+      changes: { SlaPolicies: { updated: 0 } }
+
+  - name: an admin adds a routing rule
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: create_routing_rule
+    inputs: { position: 15, matchField: CATEGORY, matchValue: sync, teamId: 13 }
+    expect:
+      response: { ok: true, data: { matchValue: SYNC, team: { name: General support } } }
+      rows: { AuditEvents: { contains: [{ action: routing_rule_created, summary: "Alex Kim added a routing rule: Sync tickets go to General support (position 15)." }] } }
+
+  - name: a routing rule for a tier that doesn't exist is refused
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: create_routing_rule
+    inputs: { position: 15, matchField: TIER, matchValue: PLATINUM, teamId: 13 }
+    expect:
+      response: { ok: false, code: BAD_INPUT, message: "Choose one of: Enterprise, Business, Standard." }
+
+  - name: an admin turns a routing rule off, and routing skips it
+    steps:
+      - as: { role: Staff, user: { email: alex@quillfeather.example } }
+        run: update_routing_rule
+        inputs: { ruleId: 201, active: "false" }
+        expect: { response: { ok: true, data: { active: false } } }
+      - as: { role: Customer, appUserEmail: ben@pinecrestdental.example, appUserId: 62 }
+        run: create_ticket
+        inputs: { subject: Seats, description: Add seats. }
+        expect:
+          rows: { Tickets: { contains: [{ subject: Seats, team_id: 13 }] } }

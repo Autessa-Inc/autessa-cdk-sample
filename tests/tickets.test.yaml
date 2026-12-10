@@ -1,0 +1,229 @@
+# Working tickets in the staff desk, offline. Run with: npx autessa-cdk test
+# Staff roles come from StaffMembers: Maya leads the Enterprise desk (team 11), Sam is an agent there, Priya is an
+# agent on General support (team 13), Alex is the admin. owner@example.test is the user triggers run as.
+name: Staff desk tickets
+clock: 2026-03-02T09:00:00Z
+seed:
+  Teams:
+    - { id: 11, name: Enterprise desk, active: true }
+    - { id: 13, name: General support, active: true }
+  StaffMembers:
+    - { id: 21, email: maya@quillfeather.example, name: Maya Chen, staff_role: LEAD, team_id: 11, active: true }
+    - { id: 22, email: sam@quillfeather.example, name: Sam Rivera, staff_role: AGENT, team_id: 11, active: true }
+    - { id: 23, email: priya@quillfeather.example, name: Priya Shah, staff_role: AGENT, team_id: 13, active: true }
+    - { id: 26, email: alex@quillfeather.example, name: Alex Kim, staff_role: ADMIN, team_id: 13, active: true }
+    - { id: 27, email: owner@example.test, name: Automation, staff_role: AUTOMATION, active: true }
+  Accounts:
+    - { id: 41, name: Pinecrest Dental Group, tier: ENTERPRISE }
+    - { id: 42, name: Harbor Street Bakery, tier: STANDARD }
+  Customers:
+    - { id: 61, email: ana@harborstreetbakery.example, display_name: Ana Ortiz, account_id: 42 }
+    - { id: 62, email: ben@pinecrestdental.example, display_name: Ben Okafor, account_id: 41 }
+  RoutingRules:
+    - { id: 201, position: 10, match_field: TIER, match_value: ENTERPRISE, team_id: 11, active: true }
+    - { id: 203, position: 1000, match_field: ANY, team_id: 13, active: true }
+  Tickets:
+    - { id: 1001, customer_id: 62, account_id: 41, subject: Add five more seats, category: BILLING, status: OPEN, priority: NORMAL, team_id: 11, assignee_email: maya@quillfeather.example, opened_at: "2026-03-02T06:00:00Z", first_response_due: "2026-03-02T10:00:00Z", resolution_due: "2026-03-03T06:00:00Z", sla_state: ON_TRACK }
+    - { id: 1002, customer_id: 61, account_id: 42, subject: Notes not syncing, category: SYNC, status: NEW, priority: HIGH, team_id: 13, opened_at: "2026-03-02T00:00:00Z", first_response_due: "2026-03-02T08:00:00Z", resolution_due: "2026-03-04T00:00:00Z", sla_state: BREACHED }
+  Messages:
+    - { id: 2001, ticket_id: 1001, customer_id: 62, visibility: PUBLIC, author_kind: CUSTOMER, author_name: Ben Okafor, body: How do we add five seats?, sent_at: "2026-03-02T06:00:00Z" }
+    - { id: 2002, ticket_id: 1001, customer_id: 62, visibility: INTERNAL, author_kind: STAFF, author_email: maya@quillfeather.example, author_name: Maya Chen, body: Renewal is next month., sent_at: "2026-03-02T06:30:00Z" }
+
+cases:
+  # ---- Who sees which tickets ---------------------------------------------------------------------------------
+  - name: an agent's ticket list has only their team's tickets
+    as: { role: Staff, user: { email: sam@quillfeather.example } }
+    run: list_tickets
+    expect:
+      response:
+        ok: true
+        data:
+          me: { role: agent, teamId: 11 }
+          tickets:
+            - { id: 1001, team: { name: Enterprise desk }, assignee: { name: Maya Chen }, account: { tier: ENTERPRISE }, customer: { name: Ben Okafor } }
+
+  - name: the admin's ticket list has every team's tickets
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: list_tickets
+    expect:
+      response: { ok: true, data: { tickets: [{ id: 1002, slaState: BREACHED }, { id: 1001, slaState: ON_TRACK }] } }
+
+  - name: an agent can't open another team's ticket
+    as: { role: Staff, user: { email: priya@quillfeather.example } }
+    run: get_ticket
+    inputs: { ticketId: 1001 }
+    expect:
+      response: { ok: false, code: NOT_ALLOWED, message: "Ticket #1001 belongs to another team. Ask a team lead to move it to your team." }
+
+  - name: staff see the whole conversation, internal notes included
+    as: { role: Staff, user: { email: sam@quillfeather.example } }
+    run: get_ticket
+    inputs: { ticketId: 1001 }
+    expect:
+      response:
+        ok: true
+        data:
+          messages:
+            - { visibility: PUBLIC, authorKind: CUSTOMER }
+            - { visibility: INTERNAL, authorName: Maya Chen, body: Renewal is next month. }
+
+  - name: a company member who isn't on the desk is told to ask an admin
+    as: { role: Staff, user: { email: stranger@quillfeather.example } }
+    run: list_tickets
+    expect:
+      response: { ok: false, code: NOT_ALLOWED, message: You are not on the help desk team yet. Ask an admin to add you on the Team screen. }
+
+  # ---- Changing tickets ---------------------------------------------------------------------------------------
+  - name: solving a ticket stops its SLA clock and is audited
+    as: { role: Staff, user: { email: sam@quillfeather.example } }
+    run: set_ticket_status
+    inputs: { ticketId: 1001, status: solved }
+    expect:
+      response: { ok: true, data: { status: SOLVED } }
+      rows:
+        Tickets: { contains: [{ id: 1001, status: SOLVED, resolved_at: "2026-03-02T09:00:00Z" }] }
+        AuditEvents: { count: 1, contains: [{ ticket_id: 1001, action: status_changed, actor_email: sam@quillfeather.example, actor_role: agent, summary: Sam Rivera changed the status from Open to Solved., happened_at: "2026-03-02T09:00:00Z" }] }
+
+  - name: a status that doesn't exist is refused in plain words
+    as: { role: Staff, user: { email: sam@quillfeather.example } }
+    run: set_ticket_status
+    inputs: { ticketId: 1001, status: PARKED }
+    expect:
+      response: { ok: false, code: BAD_INPUT, message: "Status must be one of: New, Open, Waiting, Solved." }
+      changes: { Tickets: { updated: 0 }, AuditEvents: { inserted: 0 } }
+
+  - name: raising the priority works the SLA targets out again from the policy table
+    as: { role: Staff, user: { email: sam@quillfeather.example } }
+    seed:
+      SlaPolicies:
+        - { id: 151, tier: ENTERPRISE, priority: URGENT, first_response_minutes: 30, resolution_minutes: 240 }
+    run: set_ticket_priority
+    inputs: { ticketId: 1001, priority: URGENT }
+    expect:
+      response: { ok: true, data: { priority: URGENT, firstResponseDue: "2026-03-02T06:30:00Z", resolutionDue: "2026-03-02T10:00:00Z", slaState: BREACHED } }
+      rows:
+        AuditEvents: { contains: [{ action: priority_changed, summary: "Sam Rivera changed the priority from Normal to Urgent; SLA targets were updated." }] }
+
+  - name: an agent can take a ticket on their team, which opens it
+    as: { role: Staff, user: { email: priya@quillfeather.example } }
+    run: assign_ticket
+    inputs: { ticketId: 1002 }
+    expect:
+      response: { ok: true, data: { assignee: { email: priya@quillfeather.example }, status: OPEN } }
+      rows: { AuditEvents: { contains: [{ action: assignee_changed, summary: Priya Shah took the ticket. }] } }
+
+  - name: an agent can take over a teammate's ticket on their team
+    as: { role: Staff, user: { email: sam@quillfeather.example } }
+    run: assign_ticket
+    inputs: { ticketId: 1001, assigneeEmail: sam@quillfeather.example }
+    expect:
+      response: { ok: true }
+
+  - name: an agent giving a ticket away is refused
+    as: { role: Staff, user: { email: sam@quillfeather.example } }
+    run: assign_ticket
+    inputs: { ticketId: 1001, assigneeEmail: maya@quillfeather.example }
+    expect:
+      response: { ok: false, code: NOT_ALLOWED }
+      changes: { Tickets: { updated: 0 } }
+
+  - name: a team lead gives a ticket to someone on the team
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    run: assign_ticket
+    inputs: { ticketId: 1001, assigneeEmail: sam@quillfeather.example }
+    expect:
+      response: { ok: true, data: { assignee: { name: Sam Rivera } } }
+      rows: { AuditEvents: { contains: [{ summary: Maya Chen gave the ticket to Sam Rivera. }] } }
+
+  - name: a lead can't assign someone from another team without moving the ticket
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    run: assign_ticket
+    inputs: { ticketId: 1001, assigneeEmail: priya@quillfeather.example }
+    expect:
+      response: { ok: false, code: NOT_ALLOWED, message: Priya Shah is not on this ticket's team. Move the ticket to their team first. }
+
+  - name: a lead moves a ticket to another team, where it waits unassigned
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    run: move_ticket_to_team
+    inputs: { ticketId: 1001, teamId: 13 }
+    expect:
+      response: { ok: true, data: { team: { name: General support } } }
+      rows:
+        Tickets: { contains: [{ id: 1001, team_id: 13, assignee_email: { $absent: true } }] }
+        AuditEvents: { contains: [{ action: team_changed, summary: Maya Chen moved the ticket from Enterprise desk to General support. }] }
+
+  - name: agents can't move tickets between teams
+    as: { role: Staff, user: { email: sam@quillfeather.example } }
+    run: move_ticket_to_team
+    inputs: { ticketId: 1001, teamId: 13 }
+    expect:
+      response: { ok: false, code: NOT_ALLOWED, message: You do not have access to this action. }
+
+  # ---- The conversation ---------------------------------------------------------------------------------------
+  - name: a reply is emailed, meets the first-response target, and the ticket waits on the customer
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    run: reply_to_customer
+    inputs: { ticketId: 1001, message: Admins add seats in Admin > Billing. }
+    expect:
+      response: { ok: true, data: { to: ben@pinecrestdental.example, status: WAITING } }
+      rows:
+        Tickets: { contains: [{ id: 1001, status: WAITING, first_responded_at: "2026-03-02T09:00:00Z", sla_state: ON_TRACK }] }
+        Messages: { contains: [{ ticket_id: 1001, visibility: PUBLIC, author_kind: STAFF, body: Admins add seats in Admin > Billing. }] }
+        AuditEvents: { contains: [{ action: replied }] }
+      calls:
+        email: { count: 1, contains: [{ to: ben@pinecrestdental.example, subject: "Re: Add five more seats [QF-1001]" }] }
+
+  - name: send and solve solves the ticket in one step
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    run: reply_to_customer
+    inputs: { ticketId: 1001, message: All done., solve: "true" }
+    expect:
+      response: { ok: true, data: { status: SOLVED } }
+      rows: { AuditEvents: { contains: [{ action: replied_and_solved }] } }
+
+  - name: a failed email changes nothing
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    run: reply_to_customer
+    inputs: { ticketId: 1001, message: Hello }
+    stubs:
+      email: [{ reply: { error: { code: BOUNCED, message: Mailbox full } } }]
+    expect:
+      response: { ok: false, code: EMAIL_FAILED, message: "The email could not be sent, so nothing was changed. Please try again." }
+      changes: { Tickets: { updated: 0 }, Messages: { inserted: 0 }, AuditEvents: { inserted: 0 } }
+
+  - name: an internal note is stored as internal and sends no email
+    as: { role: Staff, user: { email: sam@quillfeather.example } }
+    run: add_internal_note
+    inputs: { ticketId: 1001, note: Customer prefers phone calls. }
+    expect:
+      response: { ok: true }
+      rows: { Messages: { contains: [{ ticket_id: 1001, visibility: INTERNAL, body: Customer prefers phone calls. }] } }
+      calls: { email: { count: 0 } }
+
+  - name: staff open a ticket for a customer by email; routing then assigns it
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    run: create_ticket
+    inputs: { subject: Called about billing, description: Wants an invoice copy., customerEmail: BEN@pinecrestdental.example, category: billing, priority: high }
+    expect:
+      response: { ok: true, data: { status: NEW } }
+      rows:
+        Tickets: { contains: [{ customer_id: 62, account_id: 41, subject: Called about billing, channel: STAFF, priority: HIGH, team_id: 11, status: OPEN }] }
+        AuditEvents: { contains: [{ action: ticket_created, actor_email: maya@quillfeather.example }, { action: ticket_routed, actor_email: owner@example.test }] }
+
+  - name: staff get a plain message for an unknown customer
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    run: create_ticket
+    inputs: { subject: Hello, description: Hi, customerEmail: nobody@example.test }
+    expect:
+      response: { ok: false, code: NOT_FOUND, message: We could not find a customer with that email. }
+
+  - name: the activity timeline lists the ticket's audit events
+    steps:
+      - as: { role: Staff, user: { email: sam@quillfeather.example } }
+        run: set_ticket_status
+        inputs: { ticketId: 1001, status: WAITING }
+      - as: { role: Staff, user: { email: sam@quillfeather.example } }
+        run: list_ticket_activity
+        inputs: { ticketId: 1001 }
+        expect:
+          response: { ok: true, data: { events: [{ action: status_changed, actorEmail: sam@quillfeather.example, at: "2026-03-02T09:00:00Z" }] } }

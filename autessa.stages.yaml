@@ -1,0 +1,16 @@
+# Where this project deploys. Put your tenants' ids in place of the placeholders (Settings in Autessa shows them).
+# Each stage reads its deploy key from the environment variable named in deployKeyEnv. Keys never go in files.
+stages:
+  - name: dev
+    tenant: tn_your_dev_tenant
+    deployKeyEnv: AUTESSA_DEPLOY_KEY_DEV
+    variables:
+      portalSlug: quillfeather-support-dev
+      firstAdminEmail: you@your-company.example   # who may run the first-run setup in the staff desk
+
+  - name: prod
+    tenant: tn_your_prod_tenant
+    deployKeyEnv: AUTESSA_DEPLOY_KEY_PROD
+    variables:
+      portalSlug: quillfeather-support
+      firstAdminEmail: you@your-company.example

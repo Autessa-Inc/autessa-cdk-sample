@@ -1,0 +1,61 @@
+# Card numbers and similar data are removed from what customers type BEFORE it is stored (lib/redact.as). Card numbers
+# are confirmed with the Luhn check, so order numbers and phone numbers are left alone.
+name: Redaction before storage
+clock: 2026-03-02T09:00:00Z
+seed:
+  Teams:
+    - { id: 13, name: General support, active: true }
+  StaffMembers:
+    - { id: 27, email: owner@example.test, name: Automation, staff_role: AUTOMATION, active: true }
+  Accounts:
+    - { id: 42, name: Harbor Street Bakery, tier: STANDARD }
+  Customers:
+    - { id: 61, email: ana@harborstreetbakery.example, display_name: Ana Ortiz, account_id: 42 }
+  RoutingRules:
+    - { id: 203, position: 1000, match_field: ANY, team_id: 13, active: true }
+  Tickets:
+    - { id: 1002, customer_id: 61, account_id: 42, subject: Export to PDF, category: OTHER, status: SOLVED, priority: LOW, team_id: 13, opened_at: "2026-03-01T06:00:00Z", resolved_at: "2026-03-01T08:00:00Z" }
+
+cases:
+  - name: a card number in a new ticket is removed before it is stored
+    as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+    run: create_ticket
+    inputs: { subject: Refund please, description: "Charge it back to 4111 1111 1111 1111, CVV 123, thanks." }
+    expect:
+      response: { ok: true, data: { redacted: 2 } }
+      rows:
+        Messages:
+          contains: [{ body: "Charge it back to [card number removed], CVV [removed], thanks.", redacted_count: 2 }]
+          none: [{ body: { $contains: "4111" } }]
+
+  - name: card numbers written with dashes or no spaces, and SSNs, are removed too
+    as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+    run: create_ticket
+    inputs: { subject: "Card 5500-0000-0000-0004 declined", description: "My SSN is 123-45-6789 and the Amex is 378282246310005." }
+    expect:
+      rows:
+        Tickets: { contains: [{ subject: "Card [card number removed] declined" }] }
+        Messages: { contains: [{ body: "My SSN is [SSN removed] and the Amex is [card number removed].", redacted_count: 3 }] }
+
+  - name: numbers that fail the card check stay as typed
+    as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+    run: create_ticket
+    inputs: { subject: Order question, description: "Order 1234 5678 9012 3456 and my phone is 206-555-0100." }
+    expect:
+      response: { ok: true, data: { redacted: 0 } }
+      rows: { Messages: { contains: [{ body: "Order 1234 5678 9012 3456 and my phone is 206-555-0100.", redacted_count: 0 }] } }
+
+  - name: replies from the portal are cleaned as well
+    as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+    run: reply_to_my_ticket
+    inputs: { ticketId: 1002, message: "Use card 4012888888881881 instead." }
+    expect:
+      response: { ok: true, data: { redacted: 1 } }
+      rows: { Messages: { contains: [{ ticket_id: 1002, body: "Use card [card number removed] instead." }], none: [{ body: { $contains: "4012888888881881" } }] } }
+
+  - name: and so are rating comments
+    as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+    run: rate_my_ticket
+    inputs: { ticketId: 1002, score: 4, comment: "Refund went to 4111111111111111, thanks" }
+    expect:
+      rows: { CsatRatings: { contains: [{ comment: "Refund went to [card number removed], thanks" }] } }

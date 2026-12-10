@@ -1,0 +1,165 @@
+# The customer portal, offline. Customers are signed in by the portal: Autessa gives each tool their email
+# (appUserEmail) and their Customers row id, and nothing a customer sends can change who they are.
+# Ana is at Harbor Street Bakery (account 42); Ben is at Pinecrest Dental (account 41).
+name: Customer portal
+clock: 2026-03-02T09:00:00Z
+seed:
+  Teams:
+    - { id: 13, name: General support, active: true }
+  StaffMembers:
+    - { id: 23, email: priya@quillfeather.example, name: Priya Shah, staff_role: AGENT, team_id: 13, active: true }
+    - { id: 27, email: owner@example.test, name: Automation, staff_role: AUTOMATION, active: true }
+  Accounts:
+    - { id: 41, name: Pinecrest Dental Group, tier: ENTERPRISE }
+    - { id: 42, name: Harbor Street Bakery, tier: STANDARD }
+  Customers:
+    - { id: 61, email: ana@harborstreetbakery.example, display_name: Ana Ortiz, account_id: 42 }
+    - { id: 62, email: ben@pinecrestdental.example, display_name: Ben Okafor, account_id: 41 }
+  RoutingRules:
+    - { id: 203, position: 1000, match_field: ANY, team_id: 13, active: true }
+  Settings:
+    - { id: 261, setting_key: company_name, setting_value: Quillfeather, public: true }
+    - { id: 266, setting_key: credit_approval_threshold_cents, setting_value: "25000", public: false }
+  Tickets:
+    - { id: 1001, customer_id: 62, account_id: 41, subject: Add five more seats, category: BILLING, status: OPEN, priority: NORMAL, team_id: 13, opened_at: "2026-03-02T06:00:00Z" }
+    - { id: 1002, customer_id: 61, account_id: 42, subject: Export to PDF, category: OTHER, status: SOLVED, priority: LOW, team_id: 13, opened_at: "2026-03-01T06:00:00Z", resolved_at: "2026-03-01T08:00:00Z" }
+    - { id: 1003, customer_id: 61, account_id: 42, subject: Notes not syncing, category: SYNC, status: WAITING, priority: HIGH, team_id: 13, opened_at: "2026-03-02T07:00:00Z", first_responded_at: "2026-03-02T07:30:00Z" }
+  Messages:
+    - { id: 2001, ticket_id: 1003, customer_id: 61, visibility: PUBLIC, author_kind: CUSTOMER, author_name: Ana Ortiz, body: My tablet is stuck., sent_at: "2026-03-02T07:00:00Z" }
+    - { id: 2002, ticket_id: 1003, customer_id: 61, visibility: INTERNAL, author_kind: STAFF, author_email: priya@quillfeather.example, author_name: Priya Shah, body: Customer is on an old app version; do not offer a refund., sent_at: "2026-03-02T07:10:00Z" }
+    - { id: 2003, ticket_id: 1003, customer_id: 61, visibility: PUBLIC, author_kind: STAFF, author_email: priya@quillfeather.example, author_name: Priya Shah, body: Please choose Sync now., sent_at: "2026-03-02T07:30:00Z" }
+
+cases:
+  - name: a customer opens a ticket; it is routed and gets SLA due times
+    as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+    run: create_ticket
+    inputs: { subject: Cannot share a notebook, description: The share button is grey., category: sharing }
+    expect:
+      response: { ok: true, data: { status: NEW, redacted: 0 } }
+      rows:
+        Tickets:
+          contains: [{ customer_id: 61, account_id: 42, subject: Cannot share a notebook, category: SHARING, channel: PORTAL, priority: NORMAL, team_id: 13, assignee_email: priya@quillfeather.example, status: OPEN, first_response_due: "2026-03-03T09:00:00Z", resolution_due: "2026-03-05T09:00:00Z" }]
+        Messages: { contains: [{ customer_id: 61, visibility: PUBLIC, author_kind: CUSTOMER, body: The share button is grey. }] }
+        AuditEvents: { contains: [{ action: ticket_created, actor_email: ana@harborstreetbakery.example, summary: Ana Ortiz opened the ticket in the portal. }] }
+
+  - name: a customer can't open a ticket in someone else's name or set its priority
+    as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+    run: create_ticket
+    inputs: { subject: Hello, description: Hi, customerEmail: ben@pinecrestdental.example, priority: URGENT }
+    expect:
+      rows:
+        Tickets: { contains: [{ customer_id: 61, subject: Hello, priority: NORMAL }], none: [{ customer_id: 62, subject: Hello }] }
+
+  - name: someone who isn't signed in can't open a ticket
+    as: { anonymous: true }
+    run: create_ticket
+    inputs: { subject: Hello, description: Hi }
+    expect:
+      response: { ok: false, code: SIGN_IN_NEEDED, message: Please sign in to continue. }
+      changes: { Tickets: { inserted: 0 } }
+
+  - name: a customer sees only their own tickets
+    as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+    run: my_tickets
+    expect:
+      response: { ok: true, data: { tickets: [{ id: 1003, status: WAITING }, { id: 1002, status: SOLVED, rated: false }] } }
+
+  - name: a customer can't open another account's ticket
+    as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+    run: get_my_ticket
+    inputs: { ticketId: 1001 }
+    expect:
+      response: { ok: false, code: NOT_FOUND, message: We could not find that ticket. }
+
+  - name: a customer can't reply on another account's ticket
+    as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+    run: reply_to_my_ticket
+    inputs: { ticketId: 1001, message: Hello from someone else }
+    expect:
+      response: { ok: false, code: NOT_FOUND }
+      changes: { Messages: { inserted: 0 } }
+
+  - name: internal notes never reach the customer
+    as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+    run: get_my_ticket
+    inputs: { ticketId: 1003 }
+    expect:
+      response:
+        ok: true
+        data:
+          messages:
+            - { fromYou: true, body: My tablet is stuck. }
+            - { fromYou: false, authorName: Priya Shah, body: Please choose Sync now. }
+          canRate: false
+
+  - name: customers can't use staff tools
+    as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+    run: get_ticket
+    inputs: { ticketId: 1003 }
+    expect:
+      response: { ok: false, code: NOT_ALLOWED, message: You do not have access to this action. }
+
+  - name: customers can't read the audit trail
+    as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+    run: list_ticket_activity
+    inputs: { ticketId: 1003 }
+    expect:
+      response: { ok: false, code: NOT_ALLOWED }
+
+  - name: a customer's reply opens a waiting ticket again, as the desk
+    as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+    run: reply_to_my_ticket
+    inputs: { ticketId: 1003, message: Still stuck after Sync now. }
+    expect:
+      response: { ok: true, data: { redacted: 0 } }
+      rows:
+        Tickets: { contains: [{ id: 1003, status: OPEN, last_message_at: "2026-03-02T09:00:00Z" }] }
+        AuditEvents: { contains: [{ ticket_id: 1003, action: reopened_by_customer, actor_email: owner@example.test, summary: "Ana Ortiz replied, so the ticket opened again (was Waiting on customer)." }] }
+
+  - name: a customer rates a solved ticket once
+    steps:
+      - as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+        run: rate_my_ticket
+        inputs: { ticketId: 1002, score: 5, comment: Quick and kind. }
+        expect:
+          response: { ok: true, data: { score: 5 } }
+          rows: { CsatRatings: { count: 1, contains: [{ ticket_id: 1002, customer_id: 61, score: 5, comment: Quick and kind., rated_at: "2026-03-02T09:00:00Z" }] } }
+      - as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+        run: rate_my_ticket
+        inputs: { ticketId: 1002, score: 1 }
+        expect:
+          response: { ok: false, code: ALREADY_RATED }
+          rows: { CsatRatings: { count: 1 } }
+
+  - name: a ticket can't be rated before it is solved
+    as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+    run: rate_my_ticket
+    inputs: { ticketId: 1003, score: 4 }
+    expect:
+      response: { ok: false, code: NOT_SOLVED, message: You can rate this ticket once it is solved. }
+
+  - name: a rating must be 1 to 5
+    as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+    run: rate_my_ticket
+    inputs: { ticketId: 1002, score: 9 }
+    expect:
+      response: { ok: false, code: BAD_INPUT, message: Rating must be at most 5. }
+
+  - name: customers can't rate another account's ticket
+    as: { role: Customer, appUserEmail: ben@pinecrestdental.example, appUserId: 62 }
+    run: rate_my_ticket
+    inputs: { ticketId: 1002, score: 1 }
+    expect:
+      response: { ok: false, code: NOT_FOUND }
+      changes: { CsatRatings: { inserted: 0 } }
+
+  - name: the portal reads only public settings, with fallbacks for the rest
+    as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+    run: get_portal_settings
+    expect:
+      response:
+        ok: true
+        data:
+          companyName: Quillfeather
+          csatQuestion: How did we do on this request?
+          threshold: { $absent: true }

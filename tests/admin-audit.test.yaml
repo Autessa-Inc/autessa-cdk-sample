@@ -1,0 +1,172 @@
+# Configuration (admins only), the append-only audit trail, and first-run setup, offline.
+#
+# The audit table is append-only (appendOnly: true in infra/tables.ts): Autessa refuses any change or delete, and the
+# build refuses a tool that declares an update on it (infra/define.ts). So no tool here can change an audit row; these
+# cases show that every change adds one, and that only staff can read them.
+name: Admin and audit trail
+clock: 2026-03-02T09:00:00Z
+seed:
+  Teams:
+    - { id: 11, name: Enterprise desk, active: true }
+    - { id: 13, name: General support, active: true }
+  StaffMembers:
+    - { id: 21, email: maya@quillfeather.example, name: Maya Chen, staff_role: LEAD, team_id: 11, active: true }
+    - { id: 22, email: sam@quillfeather.example, name: Sam Rivera, staff_role: AGENT, team_id: 11, active: true }
+    - { id: 26, email: alex@quillfeather.example, name: Alex Kim, staff_role: ADMIN, team_id: 13, active: true }
+  Accounts:
+    - { id: 41, name: Pinecrest Dental Group, tier: ENTERPRISE }
+  Customers:
+    - { id: 62, email: ben@pinecrestdental.example, display_name: Ben Okafor, account_id: 41 }
+  Tickets:
+    - { id: 1001, customer_id: 62, account_id: 41, subject: Add five more seats, category: BILLING, status: OPEN, priority: NORMAL, team_id: 11, opened_at: "2026-03-02T06:00:00Z" }
+  Macros:
+    - { id: 231, title: Ask for detail, body: "Hi {{customer.first_name}}, which device is it? {{agent.first_name}}, {{company.name}} ({{unknown.thing}})", active: true }
+    - { id: 235, title: Retired, body: Old text, active: false }
+  AuditEvents:
+    - { id: 5001, ticket_id: 1001, entity: TICKET, entity_id: 1001, action: ticket_created, actor_email: ben@pinecrestdental.example, actor_role: customer, summary: Ben Okafor opened the ticket in the portal., happened_at: "2026-03-02T06:00:00Z" }
+
+cases:
+  # ---- Roles ------------------------------------------------------------------------------------------------------
+  - name: agents can't change settings
+    as: { role: Staff, user: { email: sam@quillfeather.example } }
+    run: update_setting
+    inputs: { key: credit_approval_threshold_cents, value: "999999" }
+    expect:
+      response: { ok: false, code: NOT_ALLOWED }
+      changes: { Settings: { inserted: 0, updated: 0 } }
+
+  - name: team leads can't change macros, teams or staff
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    run: create_macro
+    inputs: { title: Mine, body: Hello }
+    expect:
+      response: { ok: false, code: NOT_ALLOWED }
+
+  - name: team leads can't add staff
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    run: add_staff_member
+    inputs: { email: new@quillfeather.example, name: New Person, role: ADMIN }
+    expect:
+      response: { ok: false, code: NOT_ALLOWED }
+      changes: { StaffMembers: { inserted: 0 } }
+
+  - name: an admin changes a setting; the change is audited with before and after
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: update_setting
+    inputs: { key: credit_approval_threshold_cents, value: "20000" }
+    expect:
+      response: { ok: true, data: { value: "20000" } }
+      rows:
+        Settings: { contains: [{ setting_key: credit_approval_threshold_cents, setting_value: "20000", public: false }] }
+        AuditEvents: { contains: [{ entity: SETTING, action: setting_changed, before_value: '{"value":"10000"}', after_value: '{"value":"20000"}' }] }
+
+  - name: a number setting must be a whole number
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: update_setting
+    inputs: { key: sla_at_risk_percent, value: lots }
+    expect:
+      response: { ok: false, code: BAD_INPUT, message: Value must be a whole number. }
+
+  - name: admins see every setting with what it does, but not the set-up guide's own settings
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: list_settings
+    expect:
+      response: { ok: true, data: { settings: [{ key: company_name, value: Quillfeather, public: true }, { key: support_team_name }, { key: product_name }, { key: logo_url, kind: url }, { key: brand_color, kind: color }, { key: time_zone }, { key: business_days }, { key: business_hours_start }, { key: business_hours_end }, { key: ticket_reference_prefix, value: QF, public: false }, { key: portal_welcome }, { key: csat_question }, { key: csat_thanks }, { key: credit_approval_threshold_cents, value: "10000", public: false, wholeNumber: true }, { key: sla_at_risk_percent }] } }
+
+  # ---- Saved replies ----------------------------------------------------------------------------------------------
+  - name: a saved reply fills in the ticket's variables and leaves unknown ones visible
+    as: { role: Staff, user: { email: sam@quillfeather.example } }
+    run: render_macro
+    inputs: { macroId: 231, ticketId: 1001 }
+    expect:
+      response: { ok: true, data: { text: "Hi Ben, which device is it? Sam, Quillfeather ({{unknown.thing}})" } }
+
+  - name: agents see only saved replies that are on; admins see all of them
+    steps:
+      - as: { role: Staff, user: { email: sam@quillfeather.example } }
+        run: list_macros
+        expect: { response: { ok: true, data: { macros: [{ id: 231 }] } } }
+      - as: { role: Staff, user: { email: alex@quillfeather.example } }
+        run: list_macros
+        expect: { response: { ok: true, data: { macros: [{ id: 231 }, { id: 235, active: false }] } } }
+
+  - name: an admin turns a saved reply off, which is audited
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: update_macro
+    inputs: { macroId: 231, active: "false" }
+    expect:
+      response: { ok: true, data: { active: false } }
+      rows: { AuditEvents: { contains: [{ entity: MACRO, entity_id: 231, summary: Alex Kim turned off the saved reply "Ask for detail". }] } }
+
+  # ---- Teams and staff --------------------------------------------------------------------------------------------
+  - name: an admin adds a team and a staff member; a role is data, so no deploy is needed
+    steps:
+      - as: { role: Staff, user: { email: alex@quillfeather.example } }
+        run: create_team
+        inputs: { name: Billing, description: Invoices and refunds }
+        expect: { response: { ok: true, data: { name: Billing } } }
+      - as: { role: Staff, user: { email: alex@quillfeather.example } }
+        run: add_staff_member
+        inputs: { email: Jordan@Quillfeather.example, name: Jordan Blake, role: agent, teamId: 13 }
+        expect:
+          response: { ok: true, data: { email: jordan@quillfeather.example, role: AGENT } }
+          rows: { AuditEvents: { contains: [{ entity: TEAM, action: team_created }, { entity: STAFF, action: staff_added, summary: Alex Kim added Jordan Blake as Agent on General support. }] } }
+      - as: { role: Staff, user: { email: jordan@quillfeather.example } }
+        run: get_staff_profile
+        expect: { response: { ok: true, data: { role: agent, team: { name: General support } } } }
+
+  - name: a team name can't be used twice
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: create_team
+    inputs: { name: enterprise DESK }
+    expect:
+      response: { ok: false, code: DUPLICATE, message: There is already a team called enterprise DESK. }
+
+  - name: the last admin can't be removed
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: update_staff_member
+    inputs: { staffId: 26, role: AGENT }
+    expect:
+      response: { ok: false, code: LAST_ADMIN, message: The desk needs at least one admin. Make someone else an admin first. }
+      changes: { StaffMembers: { updated: 0 } }
+
+  - name: someone taken off the desk loses access at once
+    steps:
+      - as: { role: Staff, user: { email: alex@quillfeather.example } }
+        run: update_staff_member
+        inputs: { staffId: 22, active: "false" }
+        expect: { response: { ok: true, data: { active: false } } }
+      - as: { role: Staff, user: { email: sam@quillfeather.example } }
+        run: list_tickets
+        expect: { response: { ok: false, code: NOT_ALLOWED } }
+
+  # ---- The audit trail --------------------------------------------------------------------------------------------
+  - name: every ticket change adds an audit row, and existing rows stay exactly as they were
+    steps:
+      - as: { role: Staff, user: { email: sam@quillfeather.example } }
+        run: set_ticket_priority
+        inputs: { ticketId: 1001, priority: HIGH }
+      - as: { role: Staff, user: { email: sam@quillfeather.example } }
+        run: assign_ticket
+        inputs: { ticketId: 1001 }
+      - as: { role: Staff, user: { email: maya@quillfeather.example } }
+        run: move_ticket_to_team
+        inputs: { ticketId: 1001, teamId: 13 }
+        expect:
+          rows:
+            AuditEvents:
+              count: 4
+              contains:
+                - { id: 5001, action: ticket_created, summary: Ben Okafor opened the ticket in the portal., happened_at: "2026-03-02T06:00:00Z" }
+                - { action: priority_changed, actor_email: sam@quillfeather.example, before_value: { $contains: '"priority":"NORMAL"' }, after_value: { $contains: '"priority":"HIGH"' } }
+                - { action: assignee_changed, actor_email: sam@quillfeather.example }
+                - { action: team_changed, actor_email: maya@quillfeather.example, actor_role: lead }
+          changes: { AuditEvents: { updated: 0, deleted: 0 } }
+
+  # ---- First run (more in setup.test.yaml) -----------------------------------------------------------------------
+  - name: set-up does nothing once anyone is on the desk, even for the first admin
+    as: { role: Staff, user: { email: admin@quillfeather.example } }
+    run: set_up_help_desk
+    expect:
+      response: { ok: false, code: ALREADY_SET_UP }
+      changes: { StaffMembers: { inserted: 0 } }

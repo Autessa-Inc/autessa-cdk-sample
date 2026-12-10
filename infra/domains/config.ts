@@ -1,0 +1,82 @@
+// The desk's configuration: SLA policies, routing rules and settings. Staff can read SLA policies and routing rules;
+// only admins change anything, and every change is in the audit trail.
+import { ADMIN, STAFF, inDomain, opt, req } from './_shared';
+
+export const tools = inDomain('config', [
+  {
+    name: 'list_sla_policies',
+    description: 'The SLA targets for each account tier and priority.',
+    roles: STAFF,
+    returns: 'policies with first-response and resolution targets in minutes.',
+    reads: ['SlaPolicies'],
+  },
+  {
+    name: 'update_sla_policy',
+    description: 'Change the targets for one tier and priority. New tickets and priority changes use the new targets.',
+    roles: ADMIN,
+    args: { policyId: req('integer', 'The policy'), firstResponseMinutes: req('integer', 'Minutes to the first reply'), resolutionMinutes: req('integer', 'Minutes to solve') },
+    returns: 'the updated policy.',
+    updates: ['SlaPolicies'],
+    inserts: ['AuditEvents'],
+    libs: ['audit'],
+  },
+  {
+    name: 'list_routing_rules',
+    description: 'The routing rules in the order they are checked.',
+    roles: STAFF,
+    returns: 'rules with what they match and the team they route to.',
+    reads: ['RoutingRules', 'Teams'],
+  },
+  {
+    name: 'create_routing_rule',
+    description: 'Add a routing rule: tickets matching an account tier or a category (or any ticket) go to a team.',
+    roles: ADMIN,
+    args: {
+      position: req('integer', 'Lower positions are checked first'),
+      matchField: req('string', 'TIER, CATEGORY or ANY'),
+      matchValue: opt('string', 'The tier or category to match. Leave it out for ANY.'),
+      teamId: req('integer', 'The team that gets the tickets'),
+    },
+    returns: 'the new rule.',
+    reads: ['Teams'],
+    inserts: ['RoutingRules', 'AuditEvents'],
+    libs: ['routing', 'audit'],
+  },
+  {
+    name: 'update_routing_rule',
+    description: 'Change a routing rule, or turn it off.',
+    roles: ADMIN,
+    args: {
+      ruleId: req('integer', 'The rule'),
+      position: opt('integer', 'Lower positions are checked first'),
+      matchField: opt('string', 'TIER, CATEGORY or ANY'),
+      matchValue: opt('string', 'The tier or category to match'),
+      teamId: opt('integer', 'The team that gets the tickets'),
+      active: opt('boolean', 'false turns the rule off'),
+    },
+    returns: 'the updated rule.',
+    reads: ['Teams'],
+    updates: ['RoutingRules'],
+    inserts: ['AuditEvents'],
+    libs: ['routing', 'audit'],
+  },
+  {
+    name: 'list_settings',
+    description: 'Every setting with its current value and what it does.',
+    roles: ADMIN,
+    returns: 'settings with key, value, description and whether customers can see it.',
+    reads: ['Settings'],
+    libs: ['settings'],
+  },
+  {
+    name: 'update_setting',
+    description: 'Change one setting, such as the company name or the credit approval threshold.',
+    roles: ADMIN,
+    args: { key: req('string', 'The setting'), value: req('string', 'The new value') },
+    returns: 'the setting\'s new value.',
+    reads: ['Settings'],
+    updates: ['Settings'],
+    inserts: ['Settings', 'AuditEvents'],
+    libs: ['settings', 'audit'],
+  },
+]);

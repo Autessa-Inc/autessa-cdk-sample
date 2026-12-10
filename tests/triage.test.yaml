@@ -1,0 +1,47 @@
+# The Triage agent, offline: each model turn comes from the stubs below, and its tool calls run here for real.
+# Add "models: autessa" to a case to run it on Autessa's models instead (needs a key).
+name: Triage agent
+clock: 2026-03-02T09:00:00Z
+seed:
+  StaffMembers:
+    - { id: 21, email: maya@quillfeather.example, name: Maya Chen, staff_role: LEAD, team_id: 11, active: true }
+  Articles:
+    - { title: Restore a deleted note or notebook, body: Deleted notebooks stay in Trash for 30 days. Open Trash and choose Restore., category: Notes, published: true }
+    - { title: Reset your password, body: Choose Forgot password on the sign-in page., category: Account, published: true }
+
+cases:
+  - name: Triage searches the articles, then suggests a priority and a reply
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    run: Triage
+    inputs: { message: "New ticket #3 from Chloe Nguyen. Subject: Deleted the wrong notebook. I deleted our repair log by mistake. We need it today." }
+    stubs:
+      agents:
+        - when: { agent: Triage, turn: 1 }
+          reply: { toolCalls: [{ name: search_articles, arguments: { query: restore deleted notebook } }] }
+        - when: { agent: Triage, turn: 2 }
+          reply: "Priority: URGENT\nReply:\nHi Chloe, deleted notebooks stay in Trash for 30 days. Open Trash and choose Restore."
+    expect:
+      responseText: { $contains: "Priority: URGENT" }
+      calls:
+        tool: { contains: [{ tool: search_articles, inputs: { query: restore deleted notebook } }] }
+
+  - name: the article search Triage relies on finds the right article
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    run: search_articles
+    inputs: { query: restore deleted notebook }
+    expect:
+      response:
+        ok: true
+        data:
+          articles:
+            - { title: Restore a deleted note or notebook }
+
+  - name: drafts are never suggested, so staff, Triage and customers see the same articles
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    seed:
+      Articles:
+        - { title: Restore offline notebooks (draft), body: Not ready yet., category: Notes, published: false }
+    run: search_articles
+    inputs: { query: restore notebook }
+    expect:
+      response: { ok: true, data: { articles: [{ title: Restore a deleted note or notebook }] } }

@@ -1,0 +1,16 @@
+{
+  "version": "1.0.0",
+  "tables": {},
+  "agents": {},
+  "managers": {},
+  "tools": {
+    "create_ticket": "{{ref:create_ticket}}",
+    "get_portal_settings": "{{ref:get_portal_settings}}",
+    "my_tickets": "{{ref:my_tickets}}",
+    "get_my_ticket": "{{ref:get_my_ticket}}",
+    "reply_to_my_ticket": "{{ref:reply_to_my_ticket}}",
+    "rate_my_ticket": "{{ref:rate_my_ticket}}",
+    "search_articles": "{{ref:search_articles}}"
+  },
+  "scheduledJobs": {}
+}

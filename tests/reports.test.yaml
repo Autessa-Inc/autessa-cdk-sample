@@ -1,0 +1,72 @@
+# Reports for team leads and admins, offline. Each is a small read tool, and each reports counts, never money.
+name: Reports
+clock: 2026-03-02T09:00:00Z
+seed:
+  Teams:
+    - { id: 11, name: Enterprise desk, active: true }
+    - { id: 13, name: General support, active: true }
+  StaffMembers:
+    - { id: 21, email: maya@quillfeather.example, name: Maya Chen, staff_role: LEAD, team_id: 11, active: true }
+    - { id: 22, email: sam@quillfeather.example, name: Sam Rivera, staff_role: AGENT, team_id: 11, active: true }
+  Tickets:
+    # solved on time
+    - { id: 1001, customer_id: 62, account_id: 41, subject: A, category: OTHER, status: SOLVED, priority: NORMAL, team_id: 11, assignee_email: sam@quillfeather.example, opened_at: "2026-02-27T09:00:00Z", first_response_due: "2026-02-27T13:00:00Z", resolution_due: "2026-02-28T09:00:00Z", first_responded_at: "2026-02-27T10:00:00Z", resolved_at: "2026-02-27T20:00:00Z" }
+    # solved late
+    - { id: 1002, customer_id: 62, account_id: 41, subject: B, category: OTHER, status: SOLVED, priority: HIGH, team_id: 13, opened_at: "2026-02-25T09:00:00Z", first_response_due: "2026-02-25T10:00:00Z", resolution_due: "2026-02-25T17:00:00Z", first_responded_at: "2026-02-25T12:00:00Z", resolved_at: "2026-02-26T09:00:00Z" }
+    # open, breached, unassigned
+    - { id: 1003, customer_id: 61, account_id: 42, subject: C, category: SYNC, status: NEW, priority: URGENT, team_id: 13, opened_at: "2026-03-01T09:00:00Z", sla_state: BREACHED }
+    # open, at risk
+    - { id: 1004, customer_id: 61, account_id: 42, subject: D, category: SYNC, status: OPEN, priority: HIGH, team_id: 11, assignee_email: sam@quillfeather.example, opened_at: "2026-03-02T08:00:00Z", sla_state: AT_RISK }
+    # opened long before the period
+    - { id: 1005, customer_id: 61, account_id: 42, subject: E, category: OTHER, status: SOLVED, priority: LOW, team_id: 13, opened_at: "2025-12-01T09:00:00Z", resolved_at: "2025-12-02T09:00:00Z" }
+  CsatRatings:
+    - { id: 4001, ticket_id: 1001, customer_id: 62, score: 5, rated_at: "2026-02-28T09:00:00Z" }
+    - { id: 4002, ticket_id: 1002, customer_id: 62, score: 2, rated_at: "2026-02-26T10:00:00Z" }
+    - { id: 4003, ticket_id: 1005, customer_id: 61, score: 1, rated_at: "2025-12-02T10:00:00Z" }
+
+cases:
+  - name: agents can't see reports
+    as: { role: Staff, user: { email: sam@quillfeather.example } }
+    run: report_volume
+    expect:
+      response: { ok: false, code: NOT_ALLOWED }
+
+  - name: volume counts tickets opened in the period by status, priority and team
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    run: report_volume
+    inputs: { days: 30 }
+    expect:
+      response:
+        ok: true
+        data:
+          total: 4
+          byStatus: { NEW: 1, OPEN: 1, WAITING: 0, SOLVED: 2 }
+          byPriority: { URGENT: 1, HIGH: 2, NORMAL: 1, LOW: 0 }
+          byTeam: { Enterprise desk: 2, General support: 2 }
+
+  - name: SLA attainment is the share of solved tickets that met both targets
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    run: report_sla_attainment
+    inputs: { days: 30 }
+    expect:
+      response: { ok: true, data: { solved: 2, met: 1, percent: 50, byTeam: { Enterprise desk: { solved: 1, met: 1, percent: 100 }, General support: { solved: 1, met: 0, percent: 0 } } } }
+
+  - name: the backlog counts unsolved tickets by team and SLA state
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    run: report_backlog
+    expect:
+      response: { ok: true, data: { total: { open: 2, atRisk: 1, breached: 1, unassigned: 1 }, byTeam: { Enterprise desk: { open: 1, atRisk: 1 }, General support: { open: 1, breached: 1, unassigned: 1 } } } }
+
+  - name: CSAT is the average and count of ratings in the period
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    run: report_csat
+    inputs: { days: 30 }
+    expect:
+      response: { ok: true, data: { average: 3.5, responses: 2, byScore: { "1": 0, "2": 1, "3": 0, "4": 0, "5": 1 }, byTeam: { Enterprise desk: { average: 5, responses: 1 } } } }
+
+  - name: a period outside 1 to 365 days is refused
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    run: report_csat
+    inputs: { days: 1000 }
+    expect:
+      response: { ok: false, code: BAD_INPUT, message: Period must be at most 365. }

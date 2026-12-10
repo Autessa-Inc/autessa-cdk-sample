@@ -1,0 +1,124 @@
+# Account credits, offline. The approval threshold is a setting (credit_approval_threshold_cents, here 10000 = 100.00).
+# At or under it a credit applies at once; above it, it waits for a team lead, who can't approve their own request.
+name: Credits and approvals
+clock: 2026-03-02T09:00:00Z
+seed:
+  Teams:
+    - { id: 11, name: Enterprise desk, active: true }
+    - { id: 13, name: General support, active: true }
+  StaffMembers:
+    - { id: 21, email: maya@quillfeather.example, name: Maya Chen, staff_role: LEAD, team_id: 11, active: true }
+    - { id: 22, email: sam@quillfeather.example, name: Sam Rivera, staff_role: AGENT, team_id: 11, active: true }
+    - { id: 24, email: leo@quillfeather.example, name: Leo Martins, staff_role: LEAD, team_id: 13, active: true }
+    - { id: 23, email: priya@quillfeather.example, name: Priya Shah, staff_role: AGENT, team_id: 13, active: true }
+  Accounts:
+    - { id: 41, name: Pinecrest Dental Group, tier: ENTERPRISE, credit_balance_cents: 1000 }
+  Customers:
+    - { id: 62, email: ben@pinecrestdental.example, display_name: Ben Okafor, account_id: 41 }
+  Settings:
+    - { id: 266, setting_key: credit_approval_threshold_cents, setting_value: "10000", public: false }
+  Tickets:
+    - { id: 1001, customer_id: 62, account_id: 41, subject: Charged twice, category: BILLING, status: OPEN, priority: HIGH, team_id: 11, opened_at: "2026-03-02T06:00:00Z" }
+  CreditRequests:
+    - { id: 3001, account_id: 41, ticket_id: 1001, amount_cents: 15000, reason: Duplicate charge, status: PENDING, requested_by: sam@quillfeather.example, requested_at: "2026-03-02T08:00:00Z" }
+    - { id: 3002, account_id: 41, amount_cents: 50000, reason: Outage, status: PENDING, requested_by: maya@quillfeather.example, requested_at: "2026-03-02T08:30:00Z" }
+
+cases:
+  - name: a credit at or under the threshold applies straight away and is audited
+    as: { role: Staff, user: { email: sam@quillfeather.example } }
+    run: request_credit
+    inputs: { accountId: 41, amountCents: 10000, reason: Goodwill for the outage, ticketId: 1001 }
+    expect:
+      response: { ok: true, data: { status: APPLIED, needsApproval: false, thresholdCents: 10000 } }
+      rows:
+        Accounts: { contains: [{ id: 41, credit_balance_cents: 11000 }] }
+        CreditRequests: { contains: [{ amount_cents: 10000, status: APPLIED, decided_by: sam@quillfeather.example }] }
+        AuditEvents: { contains: [{ ticket_id: 1001, entity: CREDIT, action: credit_applied, actor_email: sam@quillfeather.example }] }
+
+  - name: a credit above the threshold waits for a team lead and changes no balance
+    as: { role: Staff, user: { email: sam@quillfeather.example } }
+    run: request_credit
+    inputs: { accountId: 41, amountCents: 10001, reason: Full refund of the duplicate }
+    expect:
+      response: { ok: true, data: { status: PENDING, needsApproval: true } }
+      changes: { Accounts: { updated: 0 } }
+      rows: { AuditEvents: { contains: [{ action: credit_requested }] } }
+
+  - name: the threshold is a setting, not code
+    as: { role: Staff, user: { email: sam@quillfeather.example } }
+    seed:
+      Settings:
+        - { id: 299, setting_key: unrelated, setting_value: x, public: false }
+    run: request_credit
+    inputs: { accountId: 41, amountCents: 5000, reason: Small goodwill }
+    expect:
+      response: { ok: true, data: { status: APPLIED } }
+
+  - name: an agent can't approve a credit
+    as: { role: Staff, user: { email: priya@quillfeather.example } }
+    run: approve_credit
+    inputs: { creditId: 3001 }
+    expect:
+      response: { ok: false, code: NOT_ALLOWED, message: You do not have access to this action. }
+      changes: { CreditRequests: { updated: 0 }, Accounts: { updated: 0 } }
+
+  - name: a team lead approves a pending credit, which applies it
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    run: approve_credit
+    inputs: { creditId: 3001, note: Confirmed with billing. }
+    expect:
+      response: { ok: true, data: { status: APPLIED, creditBalanceCents: 16000 } }
+      rows:
+        CreditRequests: { contains: [{ id: 3001, status: APPLIED, decided_by: maya@quillfeather.example, decided_at: "2026-03-02T09:00:00Z", decision_note: Confirmed with billing. }] }
+        AuditEvents: { contains: [{ ticket_id: 1001, entity: CREDIT, entity_id: 3001, action: credit_approved, actor_role: lead }] }
+
+  - name: nobody approves their own credit
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    run: approve_credit
+    inputs: { creditId: 3002 }
+    expect:
+      response: { ok: false, code: OWN_REQUEST, message: "You asked for this credit, so another team lead needs to approve it." }
+      changes: { CreditRequests: { updated: 0 }, Accounts: { updated: 0 } }
+
+  - name: another lead can approve it
+    as: { role: Staff, user: { email: leo@quillfeather.example } }
+    run: approve_credit
+    inputs: { creditId: 3002 }
+    expect:
+      response: { ok: true, data: { creditBalanceCents: 51000 } }
+
+  - name: a decided credit can't be approved again
+    steps:
+      - as: { role: Staff, user: { email: maya@quillfeather.example } }
+        run: decline_credit
+        inputs: { creditId: 3001, note: Already refunded by the bank. }
+        expect:
+          response: { ok: true, data: { status: DECLINED } }
+          rows: { AuditEvents: { contains: [{ action: credit_declined, summary: "Maya Chen declined a credit of 150.00: Already refunded by the bank." }] } }
+      - as: { role: Staff, user: { email: leo@quillfeather.example } }
+        run: approve_credit
+        inputs: { creditId: 3001 }
+        expect:
+          response: { ok: false, code: ALREADY_DECIDED, message: This credit was already declined. }
+          rows: { Accounts: { contains: [{ id: 41, credit_balance_cents: 1000 }] } }
+
+  - name: declining needs a reason
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    run: decline_credit
+    inputs: { creditId: 3001 }
+    expect:
+      response: { ok: false, code: MISSING_INPUT, message: Please provide reason. }
+
+  - name: leads see what is waiting, marked when it is their own
+    as: { role: Staff, user: { email: maya@quillfeather.example } }
+    run: list_pending_credits
+    expect:
+      response: { ok: true, data: { credits: [{ id: 3001, yours: false, account: { name: Pinecrest Dental Group } }, { id: 3002, yours: true }] } }
+
+  - name: an agent can't credit an account for another team's ticket
+    as: { role: Staff, user: { email: priya@quillfeather.example } }
+    run: request_credit
+    inputs: { accountId: 41, amountCents: 500, reason: Sorry, ticketId: 1001 }
+    expect:
+      response: { ok: false, code: NOT_ALLOWED }
+      changes: { CreditRequests: { inserted: 0 } }

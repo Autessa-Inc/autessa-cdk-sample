@@ -1,0 +1,32 @@
+{
+  "name": "autessa-cdk-sample",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A small help desk built with the Autessa CDK: tables, tools, an agent and two React apps",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "autessa-cdk dev",
+    "test": "autessa-cdk test && autessa-cdk build && node --test tests/portal-boundary.test.mjs",
+    "check": "autessa-cdk test --before-deploy",
+    "build": "autessa-cdk build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "diff": "autessa-cdk diff --stage dev",
+    "deploy": "autessa-cdk deploy --stage dev",
+    "vendor": "node scripts/vendor-autessa.mjs"
+  },
+  "devDependencies": {
+    "@autessa/agents": "file:vendor/autessa-agents-0.1.0.tgz",
+    "@autessa/cdk": "file:vendor/autessa-cdk-0.1.0.tgz",
+    "@autessa/core": "file:vendor/autessa-core-0.1.0.tgz",
+    "@types/node": "^22.10.0",
+    "typescript": "5.9.3"
+  },
+  "overrides": {
+    "@autessa/agents": "$@autessa/agents",
+    "@autessa/core": "$@autessa/core"
+  }
+}

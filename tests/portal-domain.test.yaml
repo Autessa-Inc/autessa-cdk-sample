@@ -1,0 +1,188 @@
+# The customer portal's own address (custom domain), offline. Autessa's domain calls are stubbed
+# (autessa.app.domains.*): a stub proves the tools handle Autessa's answer, not that DNS works.
+# Only admins can add, check or remove the address; the app id comes from the deploy ({{ref:CustomerPortal}}).
+name: Customer portal address
+clock: 2026-03-02T09:00:00Z
+seed:
+  StaffMembers:
+    - { id: 21, email: maya@quillfeather.example, name: Maya Chen, staff_role: LEAD, team_id: 11, active: true }
+    - { id: 22, email: sam@quillfeather.example, name: Sam Rivera, staff_role: AGENT, team_id: 11, active: true }
+    - { id: 26, email: alex@quillfeather.example, name: Alex Kim, staff_role: ADMIN, team_id: 13, active: true }
+  Customers:
+    - { id: 61, email: ana@harborstreetbakery.example, display_name: Ana Ortiz, account_id: 42 }
+
+cases:
+  - name: an admin adds the portal's address and gets the exact DNS records to create
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    stubs:
+      sdk:
+        app.domains.add: { domain: { domainId: d-1, domainName: support.quillfeather.com, status: PENDING_TXT, cnameTarget: portal.edge.autessa.example, txtRecordName: _autessa-verify.support.quillfeather.com, txtRecordValue: av-7f3c } }
+    run: add_portal_domain
+    inputs: { domain: "https://Support.Quillfeather.com/" }
+    expect:
+      response:
+        ok: true
+        data:
+          domain: support.quillfeather.com
+          state: WAITING
+          headline: Waiting for your DNS records
+          records:
+            - { type: TXT, name: _autessa-verify.support.quillfeather.com, value: av-7f3c }
+            - { type: CNAME, name: support.quillfeather.com, value: portal.edge.autessa.example }
+          liveUrl: null
+      calls:
+        sdk: { where: { path: { $matches: "^app[.]" } }, count: 1, contains: [{ path: app.domains.add, body: { appId: { $matches: "^[^{]" }, domainName: support.quillfeather.com } }] }
+      rows:
+        Settings: { contains: [{ setting_key: portal_domain, setting_value: support.quillfeather.com }, { setting_key: portal_domain_id, setting_value: d-1 }, { setting_key: portal_domain_status, setting_value: WAITING }] }
+        AuditEvents: { contains: [{ entity: PORTAL_DOMAIN, action: portal_domain_added, actor_email: alex@quillfeather.example, summary: Alex Kim added the portal address support.quillfeather.com. It is waiting for DNS records. }] }
+
+  - name: a bare domain is refused before Autessa is asked
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: add_portal_domain
+    inputs: { domain: quillfeather.com }
+    expect:
+      response: { ok: false, code: BAD_INPUT, message: Use a subdomain such as support.quillfeather.com. A bare domain can't point to the portal. }
+      calls: { sdk: { where: { path: { $matches: "^app[.]" } }, count: 0 } }
+
+  - name: something that isn't an address is refused in plain words
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: add_portal_domain
+    inputs: { domain: "support quillfeather" }
+    expect:
+      response: { ok: false, code: BAD_INPUT, message: That doesn't look like a web address. Enter one such as support.example.com. }
+      calls: { sdk: { where: { path: { $matches: "^app[.]" } }, count: 0 } }
+
+  - name: agents, team leads and customers can't change the portal's address
+    steps:
+      - as: { role: Staff, user: { email: sam@quillfeather.example } }
+        run: add_portal_domain
+        inputs: { domain: support.evil.example }
+        expect: { response: { ok: false, code: NOT_ALLOWED }, calls: { sdk: { where: { path: { $matches: "^app[.]" } }, count: 0 } } }
+      - as: { role: Staff, user: { email: maya@quillfeather.example } }
+        run: add_portal_domain
+        inputs: { domain: support.evil.example }
+        expect: { response: { ok: false, code: NOT_ALLOWED }, calls: { sdk: { where: { path: { $matches: "^app[.]" } }, count: 0 } } }
+      - as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+        run: add_portal_domain
+        inputs: { domain: support.evil.example }
+        expect: { response: { ok: false, code: NOT_ALLOWED }, calls: { sdk: { where: { path: { $matches: "^app[.]" } }, count: 0 } } }
+      - as: { role: Staff, user: { email: maya@quillfeather.example } }
+        run: remove_portal_domain
+        expect: { response: { ok: false, code: NOT_ALLOWED }, calls: { sdk: { where: { path: { $matches: "^app[.]" } }, count: 0 } } }
+      - as: { role: Staff, user: { email: sam@quillfeather.example } }
+        run: check_portal_domain
+        expect: { response: { ok: false, code: NOT_ALLOWED }, calls: { sdk: { where: { path: { $matches: "^app[.]" } }, count: 0 } } }
+
+  - name: Check turns a found address live, finishes the step and audits it once
+    seed:
+      Settings:
+        - { id: 1, setting_key: portal_domain, setting_value: support.quillfeather.com, public: false }
+        - { id: 2, setting_key: portal_domain_id, setting_value: d-1, public: false }
+        - { id: 3, setting_key: portal_domain_status, setting_value: WAITING, public: false }
+    stubs:
+      sdk:
+        app.domains.verify: { cnameTarget: portal.edge.autessa.example, domains: [{ domainId: d-1, domainName: support.quillfeather.com, status: ACTIVE, liveUrl: "https://support.quillfeather.com" }] }
+    steps:
+      - as: { role: Staff, user: { email: alex@quillfeather.example } }
+        run: check_portal_domain
+        expect:
+          response: { ok: true, data: { state: LIVE, headline: Verified and live, liveUrl: "https://support.quillfeather.com" } }
+          calls: { sdk: { contains: [{ path: app.domains.verify, body: { domainId: d-1 } }] } }
+          rows:
+            Settings: { contains: [{ setting_key: portal_domain_status, setting_value: LIVE }, { setting_key: setup_portal, setting_value: DONE }] }
+            AuditEvents: { contains: [{ action: portal_domain_live, summary: "The portal is live at https://support.quillfeather.com." }] }
+      - as: { role: Staff, user: { email: alex@quillfeather.example } }
+        run: check_portal_domain
+        expect: { rows: { AuditEvents: { where: { action: portal_domain_live }, count: 1 } } }
+
+  - name: while DNS is missing, Check says to wait and what to do
+    seed:
+      Settings:
+        - { id: 1, setting_key: portal_domain, setting_value: support.quillfeather.com, public: false }
+        - { id: 2, setting_key: portal_domain_id, setting_value: d-1, public: false }
+    stubs:
+      sdk:
+        app.domains.verify: { cnameTarget: portal.edge.autessa.example, domains: [{ domainId: d-1, domainName: support.quillfeather.com, status: PENDING_DNS }] }
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: check_portal_domain
+    expect:
+      response: { ok: true, data: { state: WAITING, next: { $contains: "Create the records below" }, records: [{ type: CNAME, value: portal.edge.autessa.example }] } }
+      rows: { Settings: { none: [{ setting_key: setup_portal, setting_value: DONE }] } }
+
+  - name: a failed check is explained in plain words and audited
+    seed:
+      Settings:
+        - { id: 1, setting_key: portal_domain, setting_value: support.quillfeather.com, public: false }
+        - { id: 2, setting_key: portal_domain_id, setting_value: d-1, public: false }
+        - { id: 3, setting_key: portal_domain_status, setting_value: WAITING, public: false }
+    stubs:
+      sdk:
+        app.domains.verify: { domains: [{ domainId: d-1, domainName: support.quillfeather.com, status: FAILED, statusDetail: CNAME points elsewhere, cnameTarget: portal.edge.autessa.example }] }
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: check_portal_domain
+    expect:
+      response: { ok: true, data: { state: FAILED, headline: We couldn't verify this address, detail: CNAME points elsewhere, next: { $contains: matches exactly } } }
+      rows: { AuditEvents: { contains: [{ action: portal_domain_failed }] } }
+
+  - name: a second address needs Replace, which removes the first
+    seed:
+      Settings:
+        - { id: 1, setting_key: portal_domain, setting_value: help.quillfeather.com, public: false }
+        - { id: 2, setting_key: portal_domain_id, setting_value: d-0, public: false }
+    stubs:
+      sdk:
+        app.domains.remove: { success: true }
+        app.domains.add: { domain: { domainId: d-2, domainName: support.quillfeather.com, status: PENDING_DNS, cnameTarget: portal.edge.autessa.example } }
+    steps:
+      - as: { role: Staff, user: { email: alex@quillfeather.example } }
+        run: add_portal_domain
+        inputs: { domain: support.quillfeather.com }
+        expect: { response: { ok: false, code: DOMAIN_EXISTS, message: The portal already uses help.quillfeather.com. Choose Replace to use support.quillfeather.com instead. }, calls: { sdk: { where: { path: { $matches: "^app[.]" } }, count: 0 } } }
+      - as: { role: Staff, user: { email: alex@quillfeather.example } }
+        run: add_portal_domain
+        inputs: { domain: support.quillfeather.com, replace: true }
+        expect:
+          response: { ok: true, data: { domain: support.quillfeather.com, state: WAITING } }
+          calls: { sdk: { contains: [{ path: app.domains.remove, body: { domainId: d-0 } }, { path: app.domains.add }] } }
+          rows: { AuditEvents: { contains: [{ action: portal_domain_replaced, before_value: "{\"domain\":\"help.quillfeather.com\"}" }] } }
+
+  - name: when Autessa refuses an address, the admin is told why in plain words
+    stubs:
+      sdk:
+        app.domains.add: { errors: ["Domain is already in use by another app"] }
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: add_portal_domain
+    inputs: { domain: support.quillfeather.com }
+    expect:
+      response: { ok: false, code: DOMAIN_TAKEN, message: { $contains: already used by another app } }
+      changes: { Settings: { inserted: 0 } }
+
+  - name: removing the address clears it and reopens the step
+    seed:
+      Settings:
+        - { id: 1, setting_key: portal_domain, setting_value: support.quillfeather.com, public: false }
+        - { id: 2, setting_key: portal_domain_id, setting_value: d-1, public: false }
+        - { id: 3, setting_key: setup_portal, setting_value: DONE, public: false }
+    stubs:
+      sdk:
+        app.domains.remove: { success: true }
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: remove_portal_domain
+    expect:
+      response: { ok: true, data: { removed: support.quillfeather.com } }
+      rows:
+        Settings: { contains: [{ setting_key: portal_domain, setting_value: "" }, { setting_key: setup_portal, setting_value: "" }] }
+        AuditEvents: { contains: [{ action: portal_domain_removed }, { action: setup_step_reopened }] }
+
+  - name: the guide shows the portal's Autessa address and its own address
+    seed:
+      Settings:
+        - { id: 2, setting_key: portal_domain_id, setting_value: d-1, public: false }
+    stubs:
+      sdk:
+        app.get: { app: { appId: ap-1, publicSlug: quillfeather-support, publicUrl: "https://apps.autessa.example/quillfeather-support" } }
+        app.domains.status: { cnameTarget: portal.edge.autessa.example, domains: [{ domainId: d-1, domainName: support.quillfeather.com, status: PROVISIONING }] }
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: get_portal_address
+    expect:
+      response: { ok: true, data: { autessaUrl: "https://apps.autessa.example/quillfeather-support", domain: { state: SETTING_UP, headline: DNS records found. Setting up a secure connection } } }

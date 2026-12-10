@@ -1,0 +1,31 @@
+# First run in a new tenant: deploys create tables but no rows, so nobody is on the desk until the first admin (the
+# stage's firstAdminEmail; admin@quillfeather.example when built without a stage) runs set_up_help_desk.
+name: First-run setup
+clock: 2026-03-02T09:00:00Z
+
+cases:
+  - name: someone other than the first admin can't set up the desk
+    as: { role: Staff, user: { email: someone@quillfeather.example } }
+    run: set_up_help_desk
+    expect:
+      response: { ok: false, code: NOT_ALLOWED, message: Only the first admin named for this deploy can set up the help desk. }
+      changes: { StaffMembers: { inserted: 0 } }
+
+  - name: the first admin sets up an empty desk with a team, SLA policies, a catch-all rule and settings
+    as: { role: Staff, user: { email: admin@quillfeather.example } }
+    run: set_up_help_desk
+    expect:
+      response: { ok: true, data: { staff: 1, teams: 1, slaPolicies: 12, routingRules: 1, settings: 15 } }
+      rows:
+        StaffMembers: { count: 1, contains: [{ email: admin@quillfeather.example, staff_role: ADMIN, active: true }] }
+        RoutingRules: { contains: [{ match_field: ANY, active: true }] }
+        SlaPolicies: { contains: [{ tier: ENTERPRISE, priority: URGENT, first_response_minutes: 30, resolution_minutes: 240 }] }
+        AuditEvents: { contains: [{ action: desk_set_up, actor_email: admin@quillfeather.example }] }
+
+  - name: after set-up the first admin can work the desk
+    steps:
+      - as: { role: Staff, user: { email: admin@quillfeather.example } }
+        run: set_up_help_desk
+      - as: { role: Staff, user: { email: admin@quillfeather.example } }
+        run: get_staff_profile
+        expect: { response: { ok: true, data: { role: admin, team: { name: Support } } } }

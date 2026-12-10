@@ -1,0 +1,193 @@
+# The set-up guide, offline. A brand-new tenant has nobody on the desk: the first admin (admin@quillfeather.example when
+# built without a stage) starts it, then saves the company profile, the team, the portal's address and the support
+# mailbox. Its state is data in Settings, so it resumes after a reload. Only admins change any of it.
+name: Set-up guide
+clock: 2026-03-02T09:00:00Z
+
+cases:
+  # ---- Before anyone is on the desk -------------------------------------------------------------------------------
+  - name: in a new tenant only the first admin is offered the set-up
+    steps:
+      - as: { role: Staff, user: { email: someone@quillfeather.example } }
+        run: get_setup_status
+        expect: { response: { ok: true, data: { onDesk: false, canSetUp: false } } }
+      - as: { role: Staff, user: { email: admin@quillfeather.example } }
+        run: get_setup_status
+        expect: { response: { ok: true, data: { onDesk: false, canSetUp: true, steps: { $absent: true } } } }
+
+  - name: after the desk starts, the guide shows every step still to do
+    steps:
+      - as: { role: Staff, user: { email: admin@quillfeather.example } }
+        run: set_up_help_desk
+      - as: { role: Staff, user: { email: admin@quillfeather.example } }
+        run: get_setup_status
+        expect:
+          response:
+            ok: true
+            data:
+              onDesk: true
+              completedAt: null
+              steps: [{ key: company, state: TODO }, { key: team, state: TODO }, { key: portal, state: TODO }, { key: email, state: TODO }]
+              company: { companyName: Quillfeather, brandColor: "#4f46e5", timeZone: UTC, businessDays: [MON, TUE, WED, THU, FRI] }
+              team: { people: 1, teams: 1 }
+              portal: { domain: null }
+              mailbox: { provider: null }
+              links: { GMAIL: https://builder.autessa.com/connectors/gmail, OUTLOOK: https://builder.autessa.com/connectors/outlook }
+
+  # ---- Step 1: the company profile ----------------------------------------------------------------------------------
+  - name: the admin saves the company profile; it is stored as settings and audited
+    seed:
+      StaffMembers: [{ id: 26, email: alex@quillfeather.example, name: Alex Kim, staff_role: ADMIN, active: true }]
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: save_company_profile
+    inputs: { companyName: Quillfeather, supportTeamName: Quillfeather Care, logoUrl: "https://cdn.quillfeather.example/logo.png", brandColor: "#0F766E", timeZone: America/Los_Angeles, businessDays: "mon, tue,wed,thu,fri", businessHoursStart: "08:00", businessHoursEnd: "18:00", ticketPrefix: qfn }
+    expect:
+      response: { ok: true, data: { supportTeamName: Quillfeather Care, brandColor: "#0f766e", businessDays: [MON, TUE, WED, THU, FRI], ticketPrefix: QFN } }
+      rows:
+        Settings:
+          contains:
+            - { setting_key: support_team_name, setting_value: Quillfeather Care, public: true }
+            - { setting_key: brand_color, setting_value: "#0f766e" }
+            - { setting_key: time_zone, setting_value: America/Los_Angeles }
+            - { setting_key: business_days, setting_value: "MON,TUE,WED,THU,FRI" }
+            - { setting_key: ticket_reference_prefix, setting_value: QFN, public: false }
+            - { setting_key: setup_company, setting_value: DONE, public: false }
+        AuditEvents:
+          contains:
+            - { entity: SETUP, action: company_profile_saved, actor_email: alex@quillfeather.example, summary: { $contains: support_team_name } }
+            - { entity: SETUP, action: setup_step_done, summary: Alex Kim finished the set-up step "Your company". }
+
+  - name: a bad brand color changes nothing and says why in plain words
+    seed:
+      StaffMembers: [{ id: 26, email: alex@quillfeather.example, name: Alex Kim, staff_role: ADMIN, active: true }]
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: save_company_profile
+    inputs: { companyName: Quillfeather, supportTeamName: Care, brandColor: teal, timeZone: UTC, businessDays: MON, businessHoursStart: "09:00", businessHoursEnd: "17:00" }
+    expect:
+      response: { ok: false, code: BAD_INPUT, message: "Brand color must be a color such as #4f46e5." }
+      changes: { Settings: { inserted: 0, updated: 0 }, AuditEvents: { inserted: 0 } }
+
+  - name: closing time must be after opening time
+    seed:
+      StaffMembers: [{ id: 26, email: alex@quillfeather.example, name: Alex Kim, staff_role: ADMIN, active: true }]
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: save_company_profile
+    inputs: { companyName: Quillfeather, supportTeamName: Care, brandColor: "#111111", timeZone: UTC, businessDays: MON, businessHoursStart: "17:00", businessHoursEnd: "09:00" }
+    expect:
+      response: { ok: false, code: BAD_INPUT, message: Closing time must be after opening time. }
+      changes: { Settings: { inserted: 0 } }
+
+  - name: a logo link must be https
+    seed:
+      StaffMembers: [{ id: 26, email: alex@quillfeather.example, name: Alex Kim, staff_role: ADMIN, active: true }]
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: save_company_profile
+    inputs: { companyName: Quillfeather, supportTeamName: Care, logoUrl: "javascript:alert(1)", brandColor: "#111111", timeZone: UTC, businessDays: MON, businessHoursStart: "09:00", businessHoursEnd: "17:00" }
+    expect:
+      response: { ok: false, code: BAD_INPUT, message: Logo link must be a web address that starts with https://. }
+
+  - name: agents, team leads and customers can't change the company profile
+    seed:
+      StaffMembers:
+        - { id: 21, email: maya@quillfeather.example, name: Maya Chen, staff_role: LEAD, active: true }
+        - { id: 22, email: sam@quillfeather.example, name: Sam Rivera, staff_role: AGENT, active: true }
+      Customers: [{ id: 61, email: ana@harborstreetbakery.example, display_name: Ana Ortiz }]
+    steps:
+      - as: { role: Staff, user: { email: sam@quillfeather.example } }
+        run: save_company_profile
+        inputs: { companyName: Mine, supportTeamName: Mine, brandColor: "#000000", timeZone: UTC, businessDays: MON, businessHoursStart: "09:00", businessHoursEnd: "17:00" }
+        expect: { response: { ok: false, code: NOT_ALLOWED }, changes: { Settings: { inserted: 0 } } }
+      - as: { role: Staff, user: { email: maya@quillfeather.example } }
+        run: save_company_profile
+        inputs: { companyName: Mine, supportTeamName: Mine, brandColor: "#000000", timeZone: UTC, businessDays: MON, businessHoursStart: "09:00", businessHoursEnd: "17:00" }
+        expect: { response: { ok: false, code: NOT_ALLOWED }, changes: { Settings: { inserted: 0 } } }
+      - as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+        run: save_company_profile
+        inputs: { companyName: Mine, supportTeamName: Mine, brandColor: "#000000", timeZone: UTC, businessDays: MON, businessHoursStart: "09:00", businessHoursEnd: "17:00" }
+        expect: { response: { ok: false, code: NOT_ALLOWED }, changes: { Settings: { inserted: 0 } } }
+      - as: { role: Staff, user: { email: sam@quillfeather.example } }
+        run: get_setup_status
+        expect: { response: { ok: false, code: NOT_ALLOWED } }
+
+  # ---- Moving through the steps ---------------------------------------------------------------------------------------
+  - name: the team step is marked done; the portal and email steps can only be skipped from here
+    seed:
+      StaffMembers: [{ id: 26, email: alex@quillfeather.example, name: Alex Kim, staff_role: ADMIN, active: true }]
+    steps:
+      - as: { role: Staff, user: { email: alex@quillfeather.example } }
+        run: set_setup_step
+        inputs: { step: team, state: done }
+        expect: { response: { ok: true, data: { step: team, state: DONE } }, rows: { Settings: { contains: [{ setting_key: setup_team, setting_value: DONE }] } } }
+      - as: { role: Staff, user: { email: alex@quillfeather.example } }
+        run: set_setup_step
+        inputs: { step: portal, state: done }
+        expect: { response: { ok: false, code: BAD_INPUT, message: Finish "Customer portal address" on its own screen. } }
+      - as: { role: Staff, user: { email: alex@quillfeather.example } }
+        run: set_setup_step
+        inputs: { step: company, state: skipped }
+        expect: { response: { ok: false, code: BAD_INPUT, message: "\"Your company\" can't be skipped." } }
+      - as: { role: Staff, user: { email: alex@quillfeather.example } }
+        run: set_setup_step
+        inputs: { step: email, state: skipped }
+        expect:
+          response: { ok: true, data: { state: SKIPPED } }
+          rows: { AuditEvents: { contains: [{ entity: SETUP, action: setup_step_skipped, summary: Alex Kim skipped the set-up step "Support email". }] } }
+
+  - name: set-up can't be finished before the company profile is saved
+    seed:
+      StaffMembers: [{ id: 26, email: alex@quillfeather.example, name: Alex Kim, staff_role: ADMIN, active: true }]
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: finish_setup
+    expect:
+      response: { ok: false, code: NOT_READY, message: Save your company profile first. It is the first step of the guide. }
+      changes: { Settings: { inserted: 0 } }
+
+  - name: finishing records when, lists what is left, and is audited once
+    seed:
+      StaffMembers: [{ id: 26, email: alex@quillfeather.example, name: Alex Kim, staff_role: ADMIN, active: true }]
+      Settings:
+        - { id: 1, setting_key: setup_company, setting_value: DONE, public: false }
+        - { id: 2, setting_key: setup_team, setting_value: DONE, public: false }
+    steps:
+      - as: { role: Staff, user: { email: alex@quillfeather.example } }
+        run: finish_setup
+        expect:
+          response: { ok: true, data: { completedAt: "2026-03-02T09:00:00Z", left: [Customer portal address, Support email] } }
+          rows: { AuditEvents: { count: 1, contains: [{ entity: SETUP, action: setup_finished }] } }
+      - as: { role: Staff, user: { email: alex@quillfeather.example } }
+        run: finish_setup
+        expect: { rows: { AuditEvents: { count: 1 } } }
+      - as: { role: Staff, user: { email: alex@quillfeather.example } }
+        run: get_setup_status
+        expect: { response: { ok: true, data: { completedAt: "2026-03-02T09:00:00Z" } } }
+
+  - name: the guide's own settings can't be changed from the Settings screen
+    seed:
+      StaffMembers: [{ id: 26, email: alex@quillfeather.example, name: Alex Kim, staff_role: ADMIN, active: true }]
+    as: { role: Staff, user: { email: alex@quillfeather.example } }
+    run: update_setting
+    inputs: { key: mailbox_connector_id, value: someone-elses-mailbox }
+    expect:
+      response: { ok: false, code: USE_SETUP_GUIDE, message: "This is changed in the set-up guide. Open Settings, then the set-up guide." }
+      changes: { Settings: { inserted: 0, updated: 0 } }
+
+  - name: the portal shows the company's branding, hours and support email, and nothing private
+    seed:
+      Customers: [{ id: 61, email: ana@harborstreetbakery.example, display_name: Ana Ortiz }]
+      Settings:
+        - { id: 1, setting_key: support_team_name, setting_value: Quillfeather Care, public: true }
+        - { id: 2, setting_key: brand_color, setting_value: "#0f766e", public: true }
+        - { id: 3, setting_key: mailbox_address, setting_value: support@quillfeather.example, public: true }
+        - { id: 4, setting_key: mailbox_connector_id, setting_value: c-1, public: false }
+        - { id: 5, setting_key: ticket_reference_prefix, setting_value: ZZ, public: false }
+    as: { role: Customer, appUserEmail: ana@harborstreetbakery.example, appUserId: 61 }
+    run: get_portal_settings
+    expect:
+      response:
+        ok: true
+        data:
+          supportTeamName: Quillfeather Care
+          brandColor: "#0f766e"
+          supportEmail: support@quillfeather.example
+          hours: { days: [MON, TUE, WED, THU, FRI], start: "09:00", end: "17:00", timeZone: UTC }
+          connectorId: { $absent: true }

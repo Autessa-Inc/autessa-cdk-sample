@@ -1,0 +1,8 @@
+node_modules/
+.autessa/
+.build/
+.env
+.env.test
+apps/*/dist/
+apps/*/node_modules/
+apps/*/src/autessa/
