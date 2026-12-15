@@ -15,18 +15,13 @@
     "build": "autessa-cdk build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "diff": "autessa-cdk diff --stage dev",
-    "deploy": "autessa-cdk deploy --stage dev",
-    "vendor": "node scripts/vendor-autessa.mjs"
+    "deploy": "autessa-cdk deploy --stage dev"
   },
   "devDependencies": {
-    "@autessa/agents": "file:vendor/autessa-agents-0.1.0.tgz",
-    "@autessa/cdk": "file:vendor/autessa-cdk-0.1.0.tgz",
-    "@autessa/core": "file:vendor/autessa-core-0.1.0.tgz",
+    "@autessa/agents": "^0.1.0",
+    "@autessa/cdk": "^0.1.0",
+    "@autessa/core": "^0.1.0",
     "@types/node": "^22.10.0",
     "typescript": "5.9.3"
-  },
-  "overrides": {
-    "@autessa/agents": "$@autessa/agents",
-    "@autessa/core": "$@autessa/core"
   }
 }
