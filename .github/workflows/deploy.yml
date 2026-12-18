@@ -8,8 +8,6 @@
 # Environment secrets reach only jobs that name the environment, and those run only on pushes to main.
 # concurrency makes a second merge wait for the first deploy to a stage instead of racing it.
 #
-# Until the deploy action is released, `uses: Autessa-Inc/autessa-deploy-action@v0` won't resolve from your
-# repository: use the "Use it today" checkout pattern from the deploy action's README in its place.
 # Until a key is set, its job says so and skips the rest.
 name: Autessa deploy
 
